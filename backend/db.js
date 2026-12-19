@@ -9,6 +9,8 @@ db.exec(`
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     name TEXT NOT NULL,
     sku TEXT UNIQUE,
+    category TEXT NOT NULL DEFAULT 'Général',
+    purchase_price REAL NOT NULL DEFAULT 0,
     price REAL NOT NULL DEFAULT 0,
     quantity INTEGER NOT NULL DEFAULT 0,
     min_stock INTEGER NOT NULL DEFAULT 5,
@@ -21,7 +23,9 @@ db.exec(`
     type TEXT NOT NULL CHECK (type IN ('IN', 'OUT')),
     quantity INTEGER NOT NULL CHECK (quantity > 0),
     created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
-  );CREATE TABLE IF NOT EXISTS orders (
+  );
+
+  CREATE TABLE IF NOT EXISTS orders (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     customer TEXT NOT NULL,
     status TEXT NOT NULL DEFAULT 'pending'
@@ -37,5 +41,15 @@ db.exec(`
     unit_price REAL NOT NULL
   );
 `);
+
+// Migration douce pour les bases SQLite déjà créées avec l'ancien schéma.
+for (const statement of [
+  "ALTER TABLE products ADD COLUMN category TEXT NOT NULL DEFAULT 'Général'",
+  'ALTER TABLE products ADD COLUMN purchase_price REAL NOT NULL DEFAULT 0',
+]) {
+  try { db.exec(statement); } catch (error) {
+    if (!String(error.message).includes('duplicate column name')) throw error;
+  }
+}
 
 module.exports = db;

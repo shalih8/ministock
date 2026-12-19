@@ -1,60 +1,70 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useMemo, useState } from 'react'
 
 const API = import.meta.env.VITE_API_URL || '/api'
-const STATUS = {
-  pending: 'En attente',
-  paid: 'Payée',
-  delivered: 'Livrée',
-  cancelled: 'Annulée',
-}
-
+const STATUS = { pending: 'En attente', paid: 'Payée', delivered: 'Livrée', cancelled: 'Annulée' }
 const NEXT = {
   pending: [['paid', 'Marquer payée'], ['cancelled', 'Annuler']],
   paid: [['delivered', 'Marquer livrée'], ['cancelled', 'Annuler']],
   delivered: [],
   cancelled: [],
 }
+const emptyForm = { name: '', sku: '', category: 'Général', purchase_price: '', price: '', quantity: '', min_stock: '5' }
+const money = (value) => `${Number(value || 0).toLocaleString('fr-FR')} F`
 
 export default function App() {
-  const [tab, setTab] = useState('products')
+  const [tab, setTab] = useState('dashboard')
   const [products, setProducts] = useState([])
   const [orders, setOrders] = useState([])
+  const [categories, setCategories] = useState([])
+  const [overview, setOverview] = useState({ total_products: 0, stock_value: 0, sales_count: 0, revenue: 0, low_stock: 0, out_of_stock: 0, sales_by_day: [], top_products: [] })
+  const [search, setSearch] = useState('')
+  const [category, setCategory] = useState('')
   const [error, setError] = useState('')
   const [message, setMessage] = useState('')
   const [notice, setNotice] = useState('')
   const [qty, setQty] = useState({})
   const [confirmId, setConfirmId] = useState(null)
-  const [form, setForm] = useState({ name: '', price: '', quantity: '', min_stock: '5' })
+  const [form, setForm] = useState(emptyForm)
+  const [editingId, setEditingId] = useState(null)
   const [customer, setCustomer] = useState('')
   const [lines, setLines] = useState([{ product_id: '', quantity: 1 }])
 
+  const loadProducts = async (filters = {}) => {
+    const params = new URLSearchParams()
+    if (filters.search ?? search) params.set('search', filters.search ?? search)
+    if (filters.category ?? category) params.set('category', filters.category ?? category)
+    const response = await fetch(`${API}/products?${params.toString()}&t=${Date.now()}`, { cache: 'no-store' })
+    return response.json()
+  }
+
   const loadAll = async () => {
     try {
-      const t = Date.now()
-      const [p, o] = await Promise.all([
-        fetch(`${API}/products?t=${t}`, { cache: 'no-store' }).then((r) => r.json()),
-        fetch(`${API}/orders?t=${t}`, { cache: 'no-store' }).then((r) => r.json()),
+      const [p, o, c, d] = await Promise.all([
+        loadProducts(),
+        fetch(`${API}/orders?t=${Date.now()}`, { cache: 'no-store' }).then((r) => r.json()),
+        fetch(`${API}/products/categories?t=${Date.now()}`, { cache: 'no-store' }).then((r) => r.json()),
+        fetch(`${API}/dashboard?t=${Date.now()}`, { cache: 'no-store' }).then((r) => r.json()),
       ])
       setProducts(p)
       setOrders(o)
+      setCategories(c)
+      setOverview(d)
       setError('')
     } catch {
       setError("Impossible de joindre l'API. Le serveur est-il lancé ?")
     }
   }
 
+  useEffect(() => { loadAll() }, [])
   useEffect(() => {
-    loadAll()
-  }, [])
+    if (tab !== 'products') return
+    const timer = setTimeout(() => loadProducts().then(setProducts).catch(() => {}), 180)
+    return () => clearTimeout(timer)
+  }, [search, category])
 
   const call = async (url, method, body) => {
     try {
-      const res = await fetch(`${API}${url}`, {
-        method,
-        headers: { 'Content-Type': 'application/json' },
-        body: body ? JSON.stringify(body) : undefined,
-        cache: 'no-store',
-      })
+      const res = await fetch(`${API}${url}`, { method, headers: { 'Content-Type': 'application/json' }, body: body ? JSON.stringify(body) : undefined, cache: 'no-store' })
       const data = res.status === 204 ? null : await res.json()
       if (!res.ok) {
         setNotice('')
@@ -70,274 +80,75 @@ export default function App() {
     }
   }
 
-  // ----- Produits -----
-  const addProduct = async (e) => {
-    e.preventDefault()
-    const r = await call('/products', 'POST', {
-      name: form.name,
-      price: Number(form.price) || 0,
-      quantity: parseInt(form.quantity) || 0,
-      min_stock: parseInt(form.min_stock) || 5,
-    })
+  const submitProduct = async (event) => {
+    event.preventDefault()
+    const body = { ...form, purchase_price: Number(form.purchase_price) || 0, price: Number(form.price) || 0, quantity: parseInt(form.quantity) || 0, min_stock: parseInt(form.min_stock) || 0 }
+    const r = await call(editingId ? `/products/${editingId}` : '/products', editingId ? 'PUT' : 'POST', body)
     if (r.ok) {
-      setNotice(`Produit « ${r.data.name} » ajouté.`)
-      setForm({ name: '', price: '', quantity: '', min_stock: '5' })
+      setNotice(editingId ? `Produit « ${r.data.name} » modifié.` : `Produit « ${r.data.name} » ajouté.`)
+      setForm(emptyForm)
+      setEditingId(null)
       await loadAll()
     }
   }
 
+  const startEdit = (product) => setEditingId(product.id) || setForm({ name: product.name, sku: product.sku || '', category: product.category || 'Général', purchase_price: product.purchase_price, price: product.price, quantity: product.quantity, min_stock: product.min_stock })
   const move = async (id, type) => {
     const q = parseInt(qty[id] ?? 1)
-    if (!q || q <= 0) {
-      setNotice('')
-      setMessage('Entre une quantité valide (nombre positif).')
-      return
-    }
+    if (!q || q <= 0) return setMessage('Entre une quantité valide (nombre positif).')
     const before = products.find((p) => p.id === id)
     const r = await call(`/products/${id}/movements`, 'POST', { type, quantity: q })
-    if (r.ok) {
-      setNotice(
-        `${r.data.product.name} : ${before ? before.quantity : '?'} → ${r.data.product.quantity}`
-      )
-      await loadAll()
-    }
+    if (r.ok) { setNotice(`${r.data.product.name} : ${before ? before.quantity : '?'} → ${r.data.product.quantity}`); await loadAll() }
   }
-
   const remove = async (id) => {
-    if (confirmId !== id) {
-      setConfirmId(id)
-      return
-    }
+    if (confirmId !== id) return setConfirmId(id)
     setConfirmId(null)
     const r = await call(`/products/${id}`, 'DELETE')
-    if (r.ok) {
-      setNotice('Produit supprimé.')
-      await loadAll()
-    }
+    if (r.ok) { setNotice('Produit supprimé.'); await loadAll() }
   }
-
-  // ----- Commandes -----
-  const updateLine = (i, field, value) =>
-    setLines(lines.map((l, idx) => (idx === i ? { ...l, [field]: value } : l)))
-
-  const createOrder = async (e) => {
-    e.preventDefault()
-    const items = lines
-      .filter((l) => l.product_id)
-      .map((l) => ({ product_id: Number(l.product_id), quantity: parseInt(l.quantity) }))
-    if (items.length === 0) {
-      setNotice('')
-      setMessage('Ajoute au moins un produit à la commande.')
-      return
-    }
+  const updateLine = (i, field, value) => setLines(lines.map((line, index) => index === i ? { ...line, [field]: value } : line))
+  const createOrder = async (event) => {
+    event.preventDefault()
+    const items = lines.filter((line) => line.product_id).map((line) => ({ product_id: Number(line.product_id), quantity: parseInt(line.quantity) }))
+    if (!items.length) return setMessage('Ajoute au moins un produit à la commande.')
     const r = await call('/orders', 'POST', { customer, items })
-    if (r.ok) {
-      setNotice(`Commande n°${r.data.id} créée pour ${r.data.customer} : ${r.data.total} F`)
-      setCustomer('')
-      setLines([{ product_id: '', quantity: 1 }])
-      await loadAll()
-    }
+    if (r.ok) { setNotice(`Vente n°${r.data.id} créée pour ${r.data.customer} : ${money(r.data.total)}`); setCustomer(''); setLines([{ product_id: '', quantity: 1 }]); await loadAll() }
   }
-
   const changeStatus = async (id, status) => {
     const r = await call(`/orders/${id}/status`, 'PATCH', { status })
-    if (r.ok) {
-      setNotice(`Commande n°${id} : ${STATUS[status]}`)
-      await loadAll()
-    }
+    if (r.ok) { setNotice(`Commande n°${id} : ${STATUS[status]}`); await loadAll() }
   }
+
+  const chartMax = useMemo(() => Math.max(...(overview.sales_by_day || []).map((item) => Number(item.revenue)), 1), [overview.sales_by_day])
+  const chartDays = overview.sales_by_day || []
 
   return (
     <div className="app">
-      <h1>ministock</h1>
-      <p className="sub">Gestion des produits, des stocks et des commandes</p>
+      <header className="topbar">
+        <div><p className="eyebrow">CENTRE DE PILOTAGE</p><h1>ministock</h1><p className="sub">Votre activité, en un coup d’œil.</p></div>
+        <button className="primary top-action" onClick={() => { setTab('products'); setEditingId(null); setForm(emptyForm) }}>+ Nouveau produit</button>
+      </header>
+      <nav className="tabs" aria-label="Navigation principale">
+        {[['dashboard', 'Dashboard'], ['products', 'Produits'], ['orders', 'Ventes & commandes']].map(([key, label]) => <button key={key} className={tab === key ? 'tab active' : 'tab'} onClick={() => setTab(key)}>{label}</button>)}
+      </nav>
+      {error && <p className="error">{error}</p>}{message && <p className="msg">{message}</p>}{notice && <p className="ok">{notice}</p>}
 
-      <div className="tabs">
-        <button
-          className={tab === 'products' ? 'tab active' : 'tab'}
-          onClick={() => setTab('products')}
-        >
-          Produits
-        </button>
-        <button
-          className={tab === 'orders' ? 'tab active' : 'tab'}
-          onClick={() => setTab('orders')}
-        >
-          Commandes
-        </button>
-      </div>
+      {tab === 'dashboard' && <section className="dashboard">
+        <div className="section-heading"><div><p className="eyebrow">APERÇU</p><h2>Bonjour, voici votre activité</h2></div><button className="secondary" onClick={loadAll}>Actualiser</button></div>
+        <div className="metric-grid">
+          <div className="metric blue"><span>Produits</span><strong>{overview.total_products}</strong><small>références actives</small></div>
+          <div className="metric purple"><span>Valeur du stock</span><strong>{money(overview.stock_value)}</strong><small>au prix de vente</small></div>
+          <div className="metric green"><span>Chiffre d’affaires</span><strong>{money(overview.revenue)}</strong><small>{overview.sales_count} vente(s)</small></div>
+          <div className="metric orange"><span>Alertes stock</span><strong>{Number(overview.out_of_stock) + Number(overview.low_stock)}</strong><small>{overview.out_of_stock} rupture(s), {overview.low_stock} faible(s)</small></div>
+        </div>
+        <div className="dashboard-columns"><div className="panel chart-panel"><div className="panel-head"><div><h3>Évolution des ventes</h3><p>Chiffre d’affaires des 7 derniers jours</p></div><span className="chart-total">{money(overview.revenue)}</span></div><div className="chart">{chartDays.map((item) => <div className="bar-wrap" key={item.day} title={`${item.day} : ${money(item.revenue)}`}><div className="bar" style={{ height: `${Math.max(6, (Number(item.revenue) / chartMax) * 100)}%` }} /><small>{item.day.slice(5).replace('-', '/')}</small></div>)}</div></div>
+          <div className="panel"><div className="panel-head"><div><h3>Produits à surveiller</h3><p>Ruptures et stocks faibles</p></div><button className="link-button" onClick={() => setTab('products')}>Voir tout</button></div>{products.filter((p) => p.quantity <= p.min_stock).slice(0, 5).map((p) => <div className="alert-row" key={p.id}><span className={p.quantity === 0 ? 'dot red' : 'dot orange'} /> <div><strong>{p.name}</strong><small>{p.category || 'Général'}</small></div><b>{p.quantity} restant(s)</b></div>)}{!products.some((p) => p.quantity <= p.min_stock) && <p className="empty">Aucune alerte en cours.</p>}</div></div>
+        <div className="panel"><div className="panel-head"><div><h3>Meilleures ventes</h3><p>Produits les plus vendus depuis le début</p></div></div><div className="top-list">{(overview.top_products || []).map((p, index) => <div className="top-row" key={p.name}><span className="rank">{index + 1}</span><strong>{p.name}</strong><span>{p.quantity} unité(s)</span></div>)}{!(overview.top_products || []).length && <p className="empty">Les meilleures ventes apparaîtront ici.</p>}</div></div>
+      </section>}
 
-      {error && <p className="error">{error}</p>}
-      {message && <p className="msg">{message}</p>}
-      {notice && <p className="ok">{notice}</p>}
+      {tab === 'products' && <section><div className="section-heading"><div><p className="eyebrow">CATALOGUE</p><h2>{editingId ? 'Modifier un produit' : 'Gestion des produits'}</h2></div></div><form className="product-form" onSubmit={submitProduct}><input placeholder="Nom du produit" required value={form.name} onChange={(e) => setForm({ ...form, name: e.target.value })} /><input placeholder="SKU / référence" value={form.sku} onChange={(e) => setForm({ ...form, sku: e.target.value })} /><input placeholder="Catégorie" value={form.category} onChange={(e) => setForm({ ...form, category: e.target.value })} /><input type="number" min="0" placeholder="Prix d’achat" value={form.purchase_price} onChange={(e) => setForm({ ...form, purchase_price: e.target.value })} /><input type="number" min="0" placeholder="Prix de vente" value={form.price} onChange={(e) => setForm({ ...form, price: e.target.value })} /><input type="number" min="0" placeholder="Quantité" value={form.quantity} onChange={(e) => setForm({ ...form, quantity: e.target.value })} /><input type="number" min="0" placeholder="Seuil d’alerte" value={form.min_stock} onChange={(e) => setForm({ ...form, min_stock: e.target.value })} /><button className="primary" type="submit">{editingId ? 'Enregistrer' : 'Ajouter le produit'}</button>{editingId && <button type="button" className="secondary" onClick={() => { setEditingId(null); setForm(emptyForm) }}>Annuler</button>}</form><div className="toolbar"><input className="search" placeholder="Rechercher un produit ou SKU…" value={search} onChange={(e) => setSearch(e.target.value)} /><select value={category} onChange={(e) => setCategory(e.target.value)}><option value="">Toutes les catégories</option>{categories.map((item) => <option key={item} value={item}>{item}</option>)}</select><span className="result-count">{products.length} résultat(s)</span></div><div className="table-wrap"><table><thead><tr><th>Produit</th><th>Catégorie</th><th>Prix d’achat</th><th>Prix de vente</th><th>Marge</th><th>Stock</th><th>Actions</th></tr></thead><tbody>{products.length === 0 && <tr><td colSpan="7" className="empty">Aucun produit trouvé.</td></tr>}{products.map((p) => <tr key={p.id} className={p.quantity <= p.min_stock ? 'low' : ''}><td><strong>{p.name}</strong><small className="table-sub">{p.sku || 'Sans référence'}</small></td><td><span className="category-pill">{p.category || 'Général'}</span></td><td>{money(p.purchase_price)}</td><td>{money(p.price)}</td><td className="profit">{money(Number(p.price) - Number(p.purchase_price))}</td><td><strong>{p.quantity}</strong>{p.quantity === 0 ? <span className="badge danger">Rupture</span> : p.quantity <= p.min_stock ? <span className="badge">Stock bas</span> : null}</td><td><div className="actions"><input className="qty" type="number" min="1" value={qty[p.id] ?? 1} onChange={(e) => setQty({ ...qty, [p.id]: e.target.value })} /><button onClick={() => move(p.id, 'IN')}>+ Entrée</button><button onClick={() => move(p.id, 'OUT')}>− Sortie</button><button className="secondary" onClick={() => startEdit(p)}>Modifier</button><button className="del" onClick={() => remove(p.id)}>{confirmId === p.id ? 'Confirmer ?' : 'Supprimer'}</button></div></td></tr>)}</tbody></table></div></section>}
 
-      {tab === 'products' && (
-        <>
-          <form className="add" onSubmit={addProduct}>
-            <input
-              placeholder="Nom du produit"
-              required
-              value={form.name}
-              onChange={(e) => setForm({ ...form, name: e.target.value })}
-            />
-            <input
-              type="number"
-              min="0"
-              placeholder="Prix"
-              value={form.price}
-              onChange={(e) => setForm({ ...form, price: e.target.value })}
-            />
-            <input
-              type="number"
-              min="0"
-              placeholder="Quantité"
-              value={form.quantity}
-              onChange={(e) => setForm({ ...form, quantity: e.target.value })}
-            />
-            <input
-              type="number"
-              min="0"
-              placeholder="Seuil d'alerte"
-              value={form.min_stock}
-              onChange={(e) => setForm({ ...form, min_stock: e.target.value })}
-            />
-            <button type="submit">Ajouter</button>
-          </form>
-
-          <table>
-            <thead>
-              <tr>
-                <th>Produit</th>
-                <th>Prix</th>
-                <th>Stock</th>
-                <th>Actions</th>
-              </tr>
-            </thead>
-            <tbody>
-              {products.length === 0 && (
-                <tr>
-                  <td colSpan="4" className="empty">Aucun produit pour l'instant.</td>
-                </tr>
-              )}
-              {products.map((p) => (
-                <tr key={p.id} className={p.quantity <= p.min_stock ? 'low' : ''}>
-                  <td>{p.name}</td>
-                  <td>{p.price} F</td>
-                  <td>
-                    {p.quantity}
-                    {p.quantity <= p.min_stock && <span className="badge">Stock bas</span>}
-                  </td>
-                  <td className="actions">
-                    <input
-                      className="qty"
-                      type="number"
-                      min="1"
-                      value={qty[p.id] ?? 1}
-                      onChange={(e) => setQty({ ...qty, [p.id]: e.target.value })}
-                    />
-                    <button onClick={() => move(p.id, 'IN')}>+ Entrée</button>
-                    <button onClick={() => move(p.id, 'OUT')}>− Sortie</button>
-                    <button
-                      className={confirmId === p.id ? 'del warn' : 'del'}
-                      onClick={() => remove(p.id)}
-                      onBlur={() => setConfirmId(null)}
-                    >
-                      {confirmId === p.id ? 'Confirmer ?' : 'Supprimer'}
-                    </button>
-                  </td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
-        </>
-      )}
-
-      {tab === 'orders' && (
-        <>
-          <form className="order-form" onSubmit={createOrder}>
-            <h3>Nouvelle commande</h3>
-            <input
-              placeholder="Nom du client"
-              required
-              value={customer}
-              onChange={(e) => setCustomer(e.target.value)}
-            />
-            {lines.map((l, i) => (
-              <div className="line" key={i}>
-                <select
-                  value={l.product_id}
-                  onChange={(e) => updateLine(i, 'product_id', e.target.value)}
-                >
-                  <option value="">Choisir un produit…</option>
-                  {products.map((p) => (
-                    <option key={p.id} value={p.id} disabled={p.quantity <= 0}>
-                      {p.name} — {p.price} F (stock : {p.quantity})
-                    </option>
-                  ))}
-                </select>
-                <input
-                  type="number"
-                  min="1"
-                  value={l.quantity}
-                  onChange={(e) => updateLine(i, 'quantity', e.target.value)}
-                />
-                {lines.length > 1 && (
-                  <button
-                    type="button"
-                    className="del"
-                    onClick={() => setLines(lines.filter((_, idx) => idx !== i))}
-                  >
-                    ✕
-                  </button>
-                )}
-              </div>
-            ))}
-            <div className="line">
-              <button
-                type="button"
-                className="secondary"
-                onClick={() => setLines([...lines, { product_id: '', quantity: 1 }])}
-              >
-                + Ajouter un produit
-              </button>
-              <button type="submit">Créer la commande</button>
-            </div>
-          </form>
-
-          {orders.length === 0 && <p className="empty">Aucune commande pour l'instant.</p>}
-          {orders.map((o) => (
-            <div className="card" key={o.id}>
-              <div className="card-head">
-                <strong>
-                  Commande n°{o.id} — {o.customer}
-                </strong>
-                <span className={`status ${o.status}`}>{STATUS[o.status]}</span>
-              </div>
-              <ul>
-                {o.items.map((it) => (
-                  <li key={it.id}>
-                    {it.product_name} × {it.quantity} ({it.unit_price} F)
-                  </li>
-                ))}
-              </ul>
-              <div className="card-head">
-                <strong>Total : {o.total} F</strong>
-                <div className="actions">
-                  {NEXT[o.status].map(([status, label]) => (
-                    <button
-                      key={status}
-                      className={status === 'cancelled' ? 'del' : ''}
-                      onClick={() => changeStatus(o.id, status)}
-                    >
-                      {label}
-                    </button>
-                  ))}
-                </div>
-              </div>
-            </div>
-          ))}
-        </>
-      )}
+      {tab === 'orders' && <section><div className="section-heading"><div><p className="eyebrow">VENTES</p><h2>Ventes & commandes</h2></div></div><form className="order-form" onSubmit={createOrder}><h3>Nouvelle vente</h3><input placeholder="Nom du client" required value={customer} onChange={(e) => setCustomer(e.target.value)} />{lines.map((line, i) => <div className="line" key={i}><select value={line.product_id} onChange={(e) => updateLine(i, 'product_id', e.target.value)}><option value="">Choisir un produit…</option>{products.map((p) => <option key={p.id} value={p.id} disabled={p.quantity <= 0}>{p.name} — {money(p.price)} (stock : {p.quantity})</option>)}</select><input type="number" min="1" value={line.quantity} onChange={(e) => updateLine(i, 'quantity', e.target.value)} />{lines.length > 1 && <button type="button" className="del" onClick={() => setLines(lines.filter((_, index) => index !== i))}>×</button>}</div>)}<div className="line"><button type="button" className="secondary" onClick={() => setLines([...lines, { product_id: '', quantity: 1 }])}>+ Ajouter un produit</button><button className="primary" type="submit">Enregistrer la vente</button></div></form>{orders.length === 0 && <p className="empty">Aucune vente pour l’instant.</p>}{orders.map((o) => <div className="card" key={o.id}><div className="card-head"><strong>Vente n°{o.id} — {o.customer}</strong><span className={`status ${o.status}`}>{STATUS[o.status]}</span></div><ul>{o.items.map((item) => <li key={item.id}>{item.product_name} × {item.quantity} ({money(item.unit_price)})</li>)}</ul><div className="card-head"><strong>Total : {money(o.total)}</strong><div className="actions">{NEXT[o.status].map(([status, label]) => <button key={status} className={status === 'cancelled' ? 'del' : ''} onClick={() => changeStatus(o.id, status)}>{label}</button>)}</div></div></div>)}</section>}
     </div>
   )
 }
