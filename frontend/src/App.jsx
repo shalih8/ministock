@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react'
+import { useCallback, useEffect, useMemo, useState } from 'react'
 
 const API = import.meta.env.VITE_API_URL || '/api'
 const STATUS = { pending: 'En attente', paid: 'Payée', delivered: 'Livrée', cancelled: 'Annulée' }
@@ -29,15 +29,15 @@ export default function App() {
   const [customer, setCustomer] = useState('')
   const [lines, setLines] = useState([{ product_id: '', quantity: 1 }])
 
-  const loadProducts = async (filters = {}) => {
+  const loadProducts = useCallback(async (filters = {}) => {
     const params = new URLSearchParams()
     if (filters.search ?? search) params.set('search', filters.search ?? search)
     if (filters.category ?? category) params.set('category', filters.category ?? category)
     const response = await fetch(`${API}/products?${params.toString()}&t=${Date.now()}`, { cache: 'no-store' })
     return response.json()
-  }
+  }, [search, category])
 
-  const loadAll = async () => {
+  const loadAll = useCallback(async () => {
     try {
       const [p, o, c, d] = await Promise.all([
         loadProducts(),
@@ -53,14 +53,15 @@ export default function App() {
     } catch {
       setError("Impossible de joindre l'API. Le serveur est-il lancé ?")
     }
-  }
+  }, [loadProducts])
 
-  useEffect(() => { loadAll() }, [])
+  // oxlint-disable-next-line react/set-state-in-effect -- synchronisation initiale avec l'API
+  useEffect(() => { loadAll() }, [loadAll])
   useEffect(() => {
     if (tab !== 'products') return
     const timer = setTimeout(() => loadProducts().then(setProducts).catch(() => {}), 180)
     return () => clearTimeout(timer)
-  }, [search, category])
+  }, [search, category, tab, loadProducts])
 
   const call = async (url, method, body) => {
     try {
