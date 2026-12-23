@@ -1,71 +1,135 @@
-# ministock
+MiniStock
 
-Application web de gestion des **produits**, des **stocks** et des **commandes**, développée dans le cadre de mon apprentissage Full-Stack.
+Application web de gestion commerciale, des produits, des stocks et des commandes.
 
-## Fonctionnalités
+MiniStock est une application Full-Stack conçue pour simplifier la gestion quotidienne des activités commerciales. Elle permet de suivre les produits, contrôler les stocks, gérer les commandes et consulter les performances de son activité.
 
-- **Produits** : ajouter, consulter et supprimer des produits (nom, prix, stock, seuil d'alerte).
-- **Stocks** : entrées et sorties de stock avec historique, et alerte « Stock bas » quand le seuil est atteint.
-- **Commandes** : création d'une commande avec plusieurs produits, calcul automatique du total, et suivi du statut (en attente, payée, livrée, annulée).
-- Le stock diminue automatiquement à chaque commande et il est remis en cas d'annulation.
-- Refus des opérations impossibles (sortie supérieure au stock, passage de statut invalide).
+Fonctionnalités
 
-## Technologies
+Tableau de bord
 
-| Partie | Outils |
-| --- | --- |
-| Interface | React, Vite |
-| Serveur (API) | Node.js, Express |
-| Base de données | SQLite (module intégré à Node) |
+* Vue globale de l’activité commerciale.
+* Statistiques des ventes et du chiffre d’affaires.
+* Graphiques de suivi des revenus.
+* Indicateurs de stock et alertes.
 
-## Lancer le projet
+Gestion des produits
 
-Prérequis : Node.js (version LTS récente) et Git.
+* Ajouter, consulter et modifier des produits.
+* Gérer les prix et les quantités disponibles.
+* Définir un seuil d’alerte personnalisé.
+* Consulter l’état des stocks.
 
-```bash
-git clone https://github.com/28dckvgp5k-jpg/ministock.git
+Gestion des stocks
+
+* Enregistrer les entrées et sorties de stock.
+* Consulter l’historique des mouvements.
+* Détecter automatiquement les stocks faibles et les ruptures.
+* Accéder aux produits concernés depuis les alertes.
+
+Gestion des commandes
+
+* Créer des commandes contenant plusieurs produits.
+* Calculer automatiquement le montant total.
+* Suivre les statuts : en attente, payée, livrée ou annulée.
+* Déduire automatiquement les quantités du stock lors d’une commande.
+* Restaurer les quantités lors de l’annulation.
+
+Corbeille
+
+* Supprimer temporairement un produit.
+* Consulter les produits supprimés.
+* Restaurer un produit.
+* Effectuer une suppression définitive lorsque l’historique commercial le permet.
+
+Technologies utilisées
+
+Partie	Technologies
+Interface	React, Vite
+Serveur	Node.js, Express
+Base de données	MySQL
+Langages	JavaScript, CSS
+Gestion du code	Git, GitHub
+
+Installation
+
+Prérequis
+
+* Node.js (version LTS récente).
+* MySQL.
+* Git.
+
+1. Récupérer le projet
+
+git clone https://github.com/shalih8/ministock.git
 cd ministock
-```
 
-**1. Démarrer l'API** (dans un premier terminal) :
+2. Configurer le backend
 
-```bash
 cd backend
 npm install
+
+Créer un fichier .env dans le dossier backend :
+
+DATABASE_URL=mysql://root:VOTRE_MOT_DE_PASSE@localhost:3306/ministock
+
+Remplacer VOTRE_MOT_DE_PASSE par le mot de passe MySQL local.
+
+Créer préalablement la base de données MySQL ministock.
+
+Démarrer le serveur :
+
 node server.js
-```
 
-L'API est disponible sur `http://localhost:3000`.
+L’API fonctionne sur :
 
-**2. Démarrer l'interface** (dans un second terminal) :
+http://localhost:3000
 
-```bash
+3. Démarrer le frontend
+
+Dans un deuxième terminal :
+
 cd frontend
 npm install
 npm run dev
-```
 
-L'interface est disponible sur `http://localhost:5173`.
+L’interface est accessible sur :
 
-## Principales routes de l'API
+http://localhost:5173
 
-| Méthode | Route | Description |
-| --- | --- | --- |
-| GET | `/api/products` | Liste des produits |
-| POST | `/api/products` | Ajouter un produit |
-| DELETE | `/api/products/:id` | Supprimer un produit |
-| POST | `/api/products/:id/movements` | Entrée ou sortie de stock |
-| GET | `/api/orders` | Liste des commandes |
-| POST | `/api/orders` | Créer une commande |
-| PATCH | `/api/orders/:id/status` | Changer le statut d'une commande |
+Architecture du projet
 
-## Pistes d'amélioration
+ministock/
+│
+├── backend/
+│   ├── db.js
+│   ├── server.js
+│   ├── package.json
+│   └── .env
+│
+├── frontend/
+│   ├── src/
+│   │   ├── App.jsx
+│   │   └── index.css
+│   └── package.json
+│
+├── .gitignore
+└── README.md
 
-- Authentification des utilisateurs
-- Recherche et filtres sur les produits
-- Tableau de bord des ventes
-- Mise en ligne de l'application
+Évolutions prévues
 
-## Auteur
+* Authentification et gestion des comptes utilisateurs.
+* Modification et récupération du mot de passe.
+* Gestion de plusieurs commerçants avec isolation des données.
+* Gestion des fournisseurs.
+* Gestion des approvisionnements.
+* Suivi des dépenses et de la rentabilité.
+* Rapports avancés et export PDF/Excel.
+* Application installable (PWA).
+* Hébergement et mise en ligne.
 
-Projet réalisé par Shaliha.
+Auteur
+
+Projet développé dans le cadre d’un apprentissage Full-Stack.
+
+Dépôt GitHub : https://github.com/shalih8/ministock
