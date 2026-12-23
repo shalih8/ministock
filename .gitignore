@@ -1,2 +1,31 @@
+# Dépendances
 node_modules/
+
+# Variables et secrets
+.env
+.env.*
+!.env.example
+
+# Bases de données locales
 *.db
+*.sqlite
+*.sqlite3
+
+# Fichiers système
+.DS_Store
+Thumbs.db
+
+# Fichiers de logs
+*.log
+npm-debug.log*
+
+# Fichiers de build
+dist/
+build/
+
+# Fichiers temporaires
+*.tmp
+*.bak
+# Sauvegardes locales du backend
+backend/db-backup.js
+backend/server-backup.js

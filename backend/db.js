@@ -4,8 +4,14 @@ if (!process.env.DATABASE_URL) {
   throw new Error('DATABASE_URL est requis pour la base MiniStock en production');
 }
 
+const dbUrl = new URL(process.env.DATABASE_URL);
+
 const pool = mysql.createPool({
-  uri: process.env.DATABASE_URL,
+  host: dbUrl.hostname,
+  port: Number(dbUrl.port || 3306),
+  user: decodeURIComponent(dbUrl.username),
+  password: decodeURIComponent(dbUrl.password),
+  database: dbUrl.pathname.slice(1),
   waitForConnections: true,
   connectionLimit: 10,
   maxIdle: 5,
@@ -13,6 +19,7 @@ const pool = mysql.createPool({
   enableKeepAlive: true,
   keepAliveInitialDelay: 0,
   decimalNumbers: true,
+  allowPublicKeyRetrieval: true,
 });
 
 async function initDb() {
@@ -26,9 +33,11 @@ async function initDb() {
       price DECIMAL(12,2) NOT NULL DEFAULT 0,
       quantity INT NOT NULL DEFAULT 0,
       min_stock INT NOT NULL DEFAULT 5,
-      created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP
+      created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+      deleted_at TIMESTAMP NULL DEFAULT NULL
     ) ENGINE=InnoDB;
   `);
+
   await pool.query(`
     CREATE TABLE IF NOT EXISTS stock_movements (
       id INT AUTO_INCREMENT PRIMARY KEY,
@@ -36,9 +45,12 @@ async function initDb() {
       type ENUM('IN','OUT') NOT NULL,
       quantity INT NOT NULL,
       created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
-      CONSTRAINT fk_movements_product FOREIGN KEY (product_id) REFERENCES products(id) ON DELETE CASCADE
+      CONSTRAINT fk_movements_product
+        FOREIGN KEY (product_id) REFERENCES products(id)
+        ON DELETE CASCADE
     ) ENGINE=InnoDB;
   `);
+
   await pool.query(`
     CREATE TABLE IF NOT EXISTS orders (
       id INT AUTO_INCREMENT PRIMARY KEY,
@@ -48,6 +60,7 @@ async function initDb() {
       created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP
     ) ENGINE=InnoDB;
   `);
+
   await pool.query(`
     CREATE TABLE IF NOT EXISTS order_items (
       id INT AUTO_INCREMENT PRIMARY KEY,
@@ -55,17 +68,26 @@ async function initDb() {
       product_id INT NOT NULL,
       quantity INT NOT NULL,
       unit_price DECIMAL(12,2) NOT NULL,
-      CONSTRAINT fk_items_order FOREIGN KEY (order_id) REFERENCES orders(id) ON DELETE CASCADE,
-      CONSTRAINT fk_items_product FOREIGN KEY (product_id) REFERENCES products(id)
+      CONSTRAINT fk_items_order
+        FOREIGN KEY (order_id) REFERENCES orders(id)
+        ON DELETE CASCADE,
+      CONSTRAINT fk_items_product
+        FOREIGN KEY (product_id) REFERENCES products(id)
     ) ENGINE=InnoDB;
   `);
-  // Additive migration for databases created by the first managed-db rollout.
+
   const migrations = [
     "ALTER TABLE orders ADD COLUMN payment_method VARCHAR(80) NOT NULL DEFAULT 'Non précisé'",
+    'ALTER TABLE products ADD COLUMN deleted_at TIMESTAMP NULL DEFAULT NULL'
   ];
+
   for (const sql of migrations) {
-    try { await pool.query(sql); } catch (error) {
-      if (!/duplicate column/i.test(String(error.message))) throw error;
+    try {
+      await pool.query(sql);
+    } catch (error) {
+      if (!/duplicate column/i.test(String(error.message))) {
+        throw error;
+      }
     }
   }
 }
