@@ -162,6 +162,119 @@ button:disabled {
     min-height: 38px;
   }
 }
+
+.management-actions {
+  display: flex;
+  gap: 10px;
+  margin: 16px 0;
+}
+
+.management-columns {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  align-items: start;
+}
+
+.stacked-form {
+  display: grid;
+  gap: 9px;
+  margin: 14px 0;
+  padding: 14px;
+  border-radius: 12px;
+  background: #f8fafc;
+}
+
+.stacked-form input,
+.stacked-form select,
+.stacked-form textarea {
+  width: 100%;
+  padding: 10px 12px;
+  border: 1px solid #d8e0eb;
+  border-radius: 9px;
+  background: #fff;
+}
+
+.stacked-form textarea {
+  min-height: 84px;
+  resize: vertical;
+}
+
+.financial-grid {
+  grid-template-columns: repeat(5, minmax(0, 1fr));
+  margin-top: 16px;
+}
+
+.financial-overview {
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  margin-top: 16px;
+}
+
+.financial-note {
+  margin: 10px 0;
+  font-size: 13px;
+}
+
+.expense-filters {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 9px;
+  margin: 14px 0 8px;
+}
+
+.expense-filters label {
+  display: grid;
+  gap: 5px;
+  color: #64748b;
+  font-size: 12px;
+  font-weight: 700;
+}
+
+.expense-filters input,
+.expense-filters select {
+  min-width: 0;
+  width: 100%;
+  padding: 9px;
+  border: 1px solid #d8e0eb;
+  border-radius: 9px;
+  background: #fff;
+}
+
+.expense-total {
+  margin: 8px 0;
+  color: #243244;
+  font-weight: 800;
+}
+
+.stacked-form .line {
+  display: grid;
+  grid-template-columns: minmax(140px, 1fr) 90px 120px;
+  gap: 8px;
+}
+
+@media (max-width: 900px) {
+  .management-columns {
+    grid-template-columns: 1fr;
+  }
+
+  .financial-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .financial-overview {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .stacked-form .line {
+    grid-template-columns: 1fr;
+  }
+}
+
+@media (max-width: 560px) {
+  .financial-overview,
+  .financial-grid,
+  .expense-filters {
+    grid-template-columns: 1fr 1fr;
+  }
+}
 /* ===== AMÉLIORATION DU CATALOGUE ===== */
 
 .product-form {

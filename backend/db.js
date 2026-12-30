@@ -79,6 +79,7 @@ async function initDb() {
       merchant_id INT NULL,
       quantity INT NOT NULL,
       unit_price DECIMAL(12,2) NOT NULL,
+      unit_cost DECIMAL(12,2) NOT NULL DEFAULT 0,
       INDEX idx_items_order (order_id),
       INDEX idx_items_product (product_id),
       INDEX idx_items_merchant (merchant_id)
@@ -125,6 +126,68 @@ async function initDb() {
     ) ENGINE=InnoDB;
   `);
 
+  await pool.query(`
+    CREATE TABLE IF NOT EXISTS suppliers (
+      id INT AUTO_INCREMENT PRIMARY KEY,
+      merchant_id INT NOT NULL,
+      name VARCHAR(255) NOT NULL,
+      phone VARCHAR(80) NULL,
+      email VARCHAR(255) NULL,
+      address VARCHAR(255) NULL,
+      active BOOLEAN NOT NULL DEFAULT TRUE,
+      created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+      INDEX idx_suppliers_merchant (merchant_id)
+    ) ENGINE=InnoDB;
+  `);
+
+  await pool.query(`
+    CREATE TABLE IF NOT EXISTS supplies (
+      id INT AUTO_INCREMENT PRIMARY KEY,
+      merchant_id INT NOT NULL,
+      supplier_id INT NULL,
+      reference VARCHAR(120) NULL,
+      total_amount DECIMAL(12,2) NOT NULL DEFAULT 0,
+      note VARCHAR(255) NULL,
+      created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+      INDEX idx_supplies_merchant (merchant_id),
+      INDEX idx_supplies_supplier (supplier_id)
+    ) ENGINE=InnoDB;
+  `);
+
+  await pool.query(`
+    CREATE TABLE IF NOT EXISTS supply_items (
+      id INT AUTO_INCREMENT PRIMARY KEY,
+      supply_id INT NOT NULL,
+      product_id INT NOT NULL,
+      quantity INT NOT NULL,
+      unit_cost DECIMAL(12,2) NOT NULL,
+      INDEX idx_supply_items_supply (supply_id),
+      INDEX idx_supply_items_product (product_id)
+    ) ENGINE=InnoDB;
+  `);
+
+  await pool.query(`
+    CREATE TABLE IF NOT EXISTS expenses (
+      id INT AUTO_INCREMENT PRIMARY KEY,
+      merchant_id INT NOT NULL,
+      title VARCHAR(255) NOT NULL,
+      category VARCHAR(120) NOT NULL DEFAULT 'Divers',
+      amount DECIMAL(12,2) NOT NULL,
+      incurred_at DATE NOT NULL,
+      note VARCHAR(255) NULL,
+      created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+      INDEX idx_expenses_merchant_date (merchant_id, incurred_at)
+    ) ENGINE=InnoDB;
+  `);
+  await pool.query(
+    `UPDATE expenses
+     SET category = 'Autres'
+     WHERE category NOT IN (
+       'Transport et livraison', 'Loyer', 'Eau et électricité', 'Salaires',
+       'Emballages', 'Publicité', 'Entretien et réparations', 'Autres'
+     )`
+  );
+
   await pool.query(
     `INSERT IGNORE INTO merchants (id, name) VALUES (1, 'Boutique principale')`
   );
@@ -154,6 +217,7 @@ async function initDb() {
   await pool.query('ALTER TABLE orders MODIFY merchant_id INT NOT NULL');
 
   await addColumn('order_items', 'merchant_id', 'INT NULL');
+  await addColumn('order_items', 'unit_cost', 'DECIMAL(12,2) NULL');
   await pool.query(
     `UPDATE order_items oi
      JOIN orders o ON o.id = oi.order_id
@@ -161,6 +225,15 @@ async function initDb() {
      WHERE oi.merchant_id IS NULL`
   );
   await pool.query('ALTER TABLE order_items MODIFY merchant_id INT NOT NULL');
+  await pool.query(
+    `UPDATE order_items oi
+     JOIN products p ON p.id = oi.product_id
+     SET oi.unit_cost = p.purchase_price
+     WHERE oi.unit_cost IS NULL`
+  );
+  await pool.query(
+    'ALTER TABLE order_items MODIFY unit_cost DECIMAL(12,2) NOT NULL DEFAULT 0'
+  );
 
   await addColumn('users', 'merchant_id', 'INT NOT NULL DEFAULT 1');
   await addColumn('users', 'role', "ENUM('merchant','admin') NOT NULL DEFAULT 'merchant'");
@@ -176,6 +249,8 @@ async function initDb() {
     'verification_expires_at',
     'TIMESTAMP NULL DEFAULT NULL'
   );
+  await addColumn('users', 'password_reset_token_hash', 'CHAR(64) NULL');
+  await addColumn('users', 'password_reset_expires_at', 'TIMESTAMP NULL DEFAULT NULL');
   await pool.query(
     `UPDATE users
      SET email_verified_at = COALESCE(email_verified_at, created_at)
@@ -250,6 +325,36 @@ async function initDb() {
   await addForeignKey(
     'users',
     'fk_users_merchant',
+    'FOREIGN KEY (merchant_id) REFERENCES merchants(id) ON DELETE CASCADE'
+  );
+  await addForeignKey(
+    'suppliers',
+    'fk_suppliers_merchant',
+    'FOREIGN KEY (merchant_id) REFERENCES merchants(id) ON DELETE CASCADE'
+  );
+  await addForeignKey(
+    'supplies',
+    'fk_supplies_merchant',
+    'FOREIGN KEY (merchant_id) REFERENCES merchants(id) ON DELETE CASCADE'
+  );
+  await addForeignKey(
+    'supplies',
+    'fk_supplies_supplier',
+    'FOREIGN KEY (supplier_id) REFERENCES suppliers(id) ON DELETE SET NULL'
+  );
+  await addForeignKey(
+    'supply_items',
+    'fk_supply_items_supply',
+    'FOREIGN KEY (supply_id) REFERENCES supplies(id) ON DELETE CASCADE'
+  );
+  await addForeignKey(
+    'supply_items',
+    'fk_supply_items_product',
+    'FOREIGN KEY (product_id) REFERENCES products(id)'
+  );
+  await addForeignKey(
+    'expenses',
+    'fk_expenses_merchant',
     'FOREIGN KEY (merchant_id) REFERENCES merchants(id) ON DELETE CASCADE'
   );
 

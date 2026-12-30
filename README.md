@@ -120,21 +120,23 @@ ministock/
 ├── .gitignore
 └── README.md
 
-Évolutions prévues
-
-* Modification et récupération du mot de passe.
-* Gestion des fournisseurs.
-* Gestion des approvisionnements.
-* Suivi des dépenses et de la rentabilité.
-* Rapports avancés et export PDF/Excel.
-* Application installable (PWA).
-
 Fonctionnalités complémentaires implémentées
 
 * Inscription des commerçants avec approbation administrateur.
 * Vérification de l'adresse e-mail avec lien temporaire.
 * Préparation de l'envoi Brevo.
+* Récupération du mot de passe.
 * Paiements partiels et historique des versements.
+* Gestion des fournisseurs et des approvisionnements de marchandises.
+* Dépenses de fonctionnement avec catégories, dates, descriptions, édition,
+  suppression et filtres.
+* Analyses financières par période, catégorie et mois, avec export CSV et rapport
+  imprimable.
+* Rentabilité calculée comme chiffre d'affaires moins coût des marchandises vendues
+  moins dépenses de fonctionnement. Les achats d'approvisionnement sont suivis à
+  part et ne sont pas déduits une seconde fois. Le coût des ventes utilise le coût
+  moyen pondéré stocké lors de chaque vente.
+* Application installable (PWA) avec cache de l'application.
 * Isolation des données par boutique.
 * Tests API automatisés avec Vitest et Supertest.
 

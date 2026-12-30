@@ -183,6 +183,49 @@ const sendVerificationEmail = async (email, name, token) => {
 
     return true;
 };
+
+const sendPasswordResetEmail = async (email, name, token) => {
+  if (!process.env.BREVO_API_KEY || !process.env.BREVO_SENDER_EMAIL) {
+    console.warn(
+      `Réinitialisation mot de passe non envoyée pour ${email} : configuration Brevo absente`
+    );
+    return false;
+  }
+
+  const resetUrl =
+    `${process.env.FRONTEND_URL || 'http://localhost:5173'}/?reset=${encodeURIComponent(token)}`;
+
+  const response = await fetch('https://api.brevo.com/v3/smtp/email', {
+    method: 'POST',
+    headers: {
+      accept: 'application/json',
+      'api-key': process.env.BREVO_API_KEY,
+      'content-type': 'application/json',
+    },
+    body: JSON.stringify({
+      sender: {
+        email: process.env.BREVO_SENDER_EMAIL,
+        name: process.env.BREVO_SENDER_NAME || 'MiniStock',
+      },
+      to: [{ email, name }],
+      subject: 'Réinitialise ton mot de passe MiniStock',
+      htmlContent: `
+        <p>Bonjour ${String(name).replace(/[<>]/g, '')},</p>
+        <p>Une demande de réinitialisation a été effectuée pour ton compte MiniStock.</p>
+        <p><a href="${resetUrl}">Choisir un nouveau mot de passe</a></p>
+        <p>Ce lien expire dans 1 heure.</p>
+      `,
+    }),
+  });
+
+  if (!response.ok) {
+    const details = await response.text();
+    console.error('Erreur envoi réinitialisation Brevo:', details.slice(0, 500));
+    return false;
+  }
+
+  return true;
+};
   });
 
 // ==========================================
@@ -605,6 +648,109 @@ app.post('/api/auth/resend-verification', async (req, res) => {
   }
 });
 
+app.post('/api/auth/forgot-password', async (req, res) => {
+  const email = String(req.body.email || '').trim().toLowerCase();
+
+  if (!email) {
+    return res.status(400).json({ error: 'Adresse e-mail obligatoire.' });
+  }
+
+  try {
+    const user = await one(
+      'SELECT id, name, email FROM users WHERE email = ? LIMIT 1',
+      [email]
+    );
+
+    if (user) {
+      const token = crypto.randomBytes(32).toString('hex');
+      const tokenHash = crypto
+        .createHash('sha256')
+        .update(token)
+        .digest('hex');
+      const expiresAt = new Date(Date.now() + 60 * 60 * 1000);
+
+      await pool.query(
+        `UPDATE users
+         SET password_reset_token_hash = ?, password_reset_expires_at = ?
+         WHERE id = ?`,
+        [tokenHash, expiresAt, user.id]
+      );
+
+      await sendPasswordResetEmail(user.email, user.name, token);
+    }
+
+    res.json({
+      success: true,
+      message: 'Si ce compte existe, un lien de réinitialisation lui sera envoyé.'
+    });
+  } catch (error) {
+    logUnexpectedError('Erreur demande réinitialisation mot de passe', error);
+    res.status(500).json({
+      error: 'Impossible de traiter la demande de réinitialisation.'
+    });
+  }
+});
+
+app.post('/api/auth/reset-password', async (req, res) => {
+  const token = String(req.body.token || '').trim();
+  const password = String(req.body.password || '');
+  const passwordConfirmation = String(req.body.password_confirmation || '');
+
+  if (!token || !password || !passwordConfirmation) {
+    return res.status(400).json({ error: 'Tous les champs sont obligatoires.' });
+  }
+  if (password.length < 12) {
+    return res.status(400).json({
+      error: 'Le mot de passe doit contenir au moins 12 caractères.'
+    });
+  }
+  if (password !== passwordConfirmation) {
+    return res.status(400).json({
+      error: 'Les deux mots de passe ne correspondent pas.'
+    });
+  }
+
+  try {
+    const tokenHash = crypto
+      .createHash('sha256')
+      .update(token)
+      .digest('hex');
+    const user = await one(
+      `SELECT id
+       FROM users
+       WHERE password_reset_token_hash = ?
+         AND password_reset_expires_at >= NOW()
+       LIMIT 1`,
+      [tokenHash]
+    );
+
+    if (!user) {
+      return res.status(400).json({
+        error: 'Lien invalide ou expiré.'
+      });
+    }
+
+    const passwordHash = await bcrypt.hash(password, 12);
+    await pool.query(
+      `UPDATE users
+       SET password_hash = ?, password_reset_token_hash = NULL,
+           password_reset_expires_at = NULL
+       WHERE id = ?`,
+      [passwordHash, user.id]
+    );
+
+    res.json({
+      success: true,
+      message: 'Mot de passe réinitialisé avec succès.'
+    });
+  } catch (error) {
+    logUnexpectedError('Erreur réinitialisation mot de passe', error);
+    res.status(500).json({
+      error: 'Impossible de réinitialiser le mot de passe.'
+    });
+  }
+});
+
 // ==========================================
 // DÉCONNEXION
 // ==========================================
@@ -682,6 +828,61 @@ function requireAdmin(req, res, next) {
 // Les routes métier et administrateur
 // sont protégées à partir de ce point.
 app.use('/api', requireAuth);
+
+// ==========================================
+// COMPTE : CHANGEMENT DU MOT DE PASSE
+// ==========================================
+
+app.post('/api/auth/change-password', async (req, res) => {
+  const currentPassword = String(req.body.current_password || '');
+  const password = String(req.body.password || '');
+  const passwordConfirmation = String(req.body.password_confirmation || '');
+
+  if (!currentPassword || !password || !passwordConfirmation) {
+    return res.status(400).json({ error: 'Tous les champs sont obligatoires.' });
+  }
+  if (password.length < 12) {
+    return res.status(400).json({
+      error: 'Le mot de passe doit contenir au moins 12 caractères.'
+    });
+  }
+  if (password !== passwordConfirmation) {
+    return res.status(400).json({
+      error: 'Les deux mots de passe ne correspondent pas.'
+    });
+  }
+
+  try {
+    const user = await one(
+      'SELECT password_hash FROM users WHERE id = ? LIMIT 1',
+      [req.user.id]
+    );
+    if (!user || !(await bcrypt.compare(currentPassword, user.password_hash))) {
+      return res.status(401).json({
+        error: 'Mot de passe actuel incorrect.'
+      });
+    }
+
+    const passwordHash = await bcrypt.hash(password, 12);
+    await pool.query(
+      `UPDATE users
+       SET password_hash = ?, password_reset_token_hash = NULL,
+           password_reset_expires_at = NULL
+       WHERE id = ?`,
+      [passwordHash, req.user.id]
+    );
+
+    res.json({
+      success: true,
+      message: 'Mot de passe modifié avec succès.'
+    });
+  } catch (error) {
+    logUnexpectedError('Erreur changement mot de passe', error);
+    res.status(500).json({
+      error: 'Impossible de modifier le mot de passe.'
+    });
+  }
+});
 
 // ==========================================
 // ADMINISTRATION : NOTIFICATIONS
@@ -1197,6 +1398,12 @@ app.get('/api/dashboard', async (req, res) => {
           ELSE 0
         END), 0) AS revenue,
 
+        COALESCE(SUM(CASE
+          WHEN o.status IN ('paid', 'delivered')
+          THEN oi.quantity * oi.unit_cost
+          ELSE 0
+        END), 0) AS cost_of_goods_sold,
+
         COUNT(DISTINCT CASE
           WHEN o.status = 'pending'
           THEN o.id
@@ -1226,6 +1433,16 @@ app.get('/api/dashboard', async (req, res) => {
        WHERE o.merchant_id = ?`,
       [merchantId]
     );
+
+    const operatingExpenses = await one(
+      `SELECT COALESCE(SUM(amount), 0) AS expenses
+       FROM expenses
+       WHERE merchant_id = ?`,
+      [merchantId]
+    );
+    const revenueValue = Number(sales.revenue || 0);
+    const costOfGoodsSold = Number(sales.cost_of_goods_sold || 0);
+    const expenseValue = Number(operatingExpenses.expenses || 0);
 
     const salesByDay = await rows(
       `SELECT
@@ -1266,6 +1483,8 @@ app.get('/api/dashboard', async (req, res) => {
     res.json({
       ...summary,
       ...sales,
+      expenses: expenseValue,
+      profit: revenueValue - costOfGoodsSold - expenseValue,
       sales_by_day: salesByDay,
       top_products: topProducts
     });
@@ -1782,14 +2001,15 @@ app.post('/api/orders', async (req, res) => {
 
       await connection.query(
         `INSERT INTO order_items
-          (order_id, product_id, merchant_id, quantity, unit_price)
-         VALUES (?, ?, ?, ?, ?)`,
+          (order_id, product_id, merchant_id, quantity, unit_price, unit_cost)
+         VALUES (?, ?, ?, ?, ?, ?)`,
         [
           orderId,
           productId,
           merchantId,
           quantity,
-          product.price
+          product.price,
+          product.purchase_price
         ]
       );
 
@@ -2091,6 +2311,605 @@ app.patch('/api/orders/:id/status', async (req, res) => {
   } finally {
     connection.release();
   }
+});
+
+// ==========================================
+// FOURNISSEURS
+// ==========================================
+
+app.get('/api/suppliers', async (req, res) => {
+  try {
+    const suppliers = await rows(
+      `SELECT id, name, phone, email, address, active, created_at
+       FROM suppliers
+       WHERE merchant_id = ? AND active = TRUE
+       ORDER BY name ASC`,
+      [req.user.merchant_id]
+    );
+    res.json(suppliers);
+  } catch (error) {
+    logUnexpectedError('Erreur liste fournisseurs', error);
+    res.status(500).json({ error: 'Impossible de charger les fournisseurs.' });
+  }
+});
+
+app.post('/api/suppliers', async (req, res) => {
+  const name = String(req.body.name || '').trim();
+  if (!name) return res.status(400).json({ error: 'Nom du fournisseur obligatoire.' });
+
+  try {
+    const [result] = await pool.query(
+      `INSERT INTO suppliers (merchant_id, name, phone, email, address)
+       VALUES (?, ?, ?, ?, ?)`,
+      [
+        req.user.merchant_id,
+        name,
+        String(req.body.phone || '').trim() || null,
+        String(req.body.email || '').trim().toLowerCase() || null,
+        String(req.body.address || '').trim() || null,
+      ]
+    );
+    res.status(201).json({ id: result.insertId, name });
+  } catch (error) {
+    logUnexpectedError('Erreur création fournisseur', error);
+    res.status(500).json({ error: 'Impossible de créer le fournisseur.' });
+  }
+});
+
+app.put('/api/suppliers/:id', async (req, res) => {
+  const name = String(req.body.name || '').trim();
+  if (!name) return res.status(400).json({ error: 'Nom du fournisseur obligatoire.' });
+
+  try {
+    const [result] = await pool.query(
+      `UPDATE suppliers
+       SET name = ?, phone = ?, email = ?, address = ?
+       WHERE id = ? AND merchant_id = ?`,
+      [
+        name,
+        String(req.body.phone || '').trim() || null,
+        String(req.body.email || '').trim().toLowerCase() || null,
+        String(req.body.address || '').trim() || null,
+        req.params.id,
+        req.user.merchant_id,
+      ]
+    );
+    if (result.affectedRows === 0) {
+      return res.status(404).json({ error: 'Fournisseur introuvable.' });
+    }
+    res.json({ success: true });
+  } catch (error) {
+    logUnexpectedError('Erreur modification fournisseur', error);
+    res.status(500).json({ error: 'Impossible de modifier le fournisseur.' });
+  }
+});
+
+app.delete('/api/suppliers/:id', async (req, res) => {
+  try {
+    const [result] = await pool.query(
+      'UPDATE suppliers SET active = FALSE WHERE id = ? AND merchant_id = ?',
+      [req.params.id, req.user.merchant_id]
+    );
+    if (result.affectedRows === 0) {
+      return res.status(404).json({ error: 'Fournisseur introuvable.' });
+    }
+    res.json({ success: true });
+  } catch (error) {
+    logUnexpectedError('Erreur suppression fournisseur', error);
+    res.status(500).json({ error: 'Impossible de supprimer le fournisseur.' });
+  }
+});
+
+// ==========================================
+// APPROVISIONNEMENTS
+// ==========================================
+
+app.get('/api/supplies', async (req, res) => {
+  try {
+    const supplies = await rows(
+      `SELECT s.id, s.reference, s.total_amount, s.note, s.created_at,
+              sp.name AS supplier_name
+       FROM supplies s
+       LEFT JOIN suppliers sp ON sp.id = s.supplier_id
+       WHERE s.merchant_id = ?
+       ORDER BY s.created_at DESC`,
+      [req.user.merchant_id]
+    );
+    res.json(supplies);
+  } catch (error) {
+    logUnexpectedError('Erreur liste approvisionnements', error);
+    res.status(500).json({ error: 'Impossible de charger les approvisionnements.' });
+  }
+});
+
+app.post('/api/supplies', async (req, res) => {
+  const supplierId = req.body.supplier_id ? Number(req.body.supplier_id) : null;
+  const reference = String(req.body.reference || '').trim();
+  const note = String(req.body.note || '').trim();
+  const items = Array.isArray(req.body.items) ? req.body.items : [];
+
+  if (supplierId !== null && !isPositiveInteger(supplierId)) {
+    return res.status(400).json({ error: 'Fournisseur invalide.' });
+  }
+  if (!items.length) {
+    return res.status(400).json({ error: 'Ajoute au moins un produit.' });
+  }
+
+  let connection;
+  try {
+    const normalized = items.map((item) => ({
+      product_id: Number(item.product_id),
+      quantity: Number(item.quantity),
+      unit_cost: Number(item.unit_cost),
+    }));
+    if (normalized.some((item) =>
+      !Number.isInteger(item.product_id) ||
+      !Number.isInteger(item.quantity) ||
+      item.quantity <= 0 ||
+      !Number.isFinite(item.unit_cost) ||
+      item.unit_cost < 0
+    )) {
+      return res.status(400).json({ error: 'Données d’approvisionnement invalides.' });
+    }
+
+    connection = await pool.getConnection();
+    await connection.beginTransaction();
+
+    if (supplierId) {
+      const [suppliers] = await connection.query(
+        'SELECT id FROM suppliers WHERE id = ? AND merchant_id = ? AND active = TRUE',
+        [supplierId, req.user.merchant_id]
+      );
+      if (!suppliers.length) {
+        await connection.rollback();
+        return res.status(404).json({ error: 'Fournisseur introuvable.' });
+      }
+    }
+
+    let total = 0;
+    const productsById = new Map();
+    for (const item of normalized) {
+      const [products] = await connection.query(
+        `SELECT id, quantity, purchase_price
+         FROM products
+         WHERE id = ? AND merchant_id = ? AND deleted_at IS NULL
+         FOR UPDATE`,
+        [item.product_id, req.user.merchant_id]
+      );
+      if (!products.length) {
+        await connection.rollback();
+        return res.status(404).json({ error: 'Produit introuvable.' });
+      }
+      productsById.set(item.product_id, products[0]);
+      total += item.quantity * item.unit_cost;
+    }
+
+    const [supply] = await connection.query(
+      `INSERT INTO supplies
+        (merchant_id, supplier_id, reference, total_amount, note)
+       VALUES (?, ?, ?, ?, ?)`,
+      [req.user.merchant_id, supplierId, reference || null, total, note || null]
+    );
+
+    for (const item of normalized) {
+      await connection.query(
+        `INSERT INTO supply_items
+          (supply_id, product_id, quantity, unit_cost)
+         VALUES (?, ?, ?, ?)`,
+        [supply.insertId, item.product_id, item.quantity, item.unit_cost]
+      );
+      await connection.query(
+        'UPDATE products SET quantity = quantity + ? WHERE id = ? AND merchant_id = ?',
+        [item.quantity, item.product_id, req.user.merchant_id]
+      );
+      await connection.query(
+        `INSERT INTO stock_movements
+          (product_id, type, quantity)
+         VALUES (?, 'IN', ?)`,
+        [item.product_id, item.quantity]
+      );
+    }
+
+    const purchaseTotals = new Map();
+    for (const item of normalized) {
+      const current = purchaseTotals.get(item.product_id) || { quantity: 0, cost: 0 };
+      current.quantity += item.quantity;
+      current.cost += item.quantity * item.unit_cost;
+      purchaseTotals.set(item.product_id, current);
+    }
+    for (const [productId, purchase] of purchaseTotals) {
+      const product = productsById.get(productId);
+      const oldQuantity = Number(product.quantity);
+      const newQuantity = oldQuantity + purchase.quantity;
+      const averageCost = newQuantity > 0
+        ? ((oldQuantity * Number(product.purchase_price)) + purchase.cost) / newQuantity
+        : Number(product.purchase_price);
+      await connection.query(
+        'UPDATE products SET purchase_price = ? WHERE id = ? AND merchant_id = ?',
+        [Math.round(averageCost * 100) / 100, productId, req.user.merchant_id]
+      );
+    }
+
+    await connection.commit();
+    res.status(201).json({ id: supply.insertId, total_amount: total });
+  } catch (error) {
+    if (connection) {
+      try { await connection.rollback(); } catch {}
+    }
+    logUnexpectedError('Erreur création approvisionnement', error);
+    res.status(500).json({ error: 'Impossible d’enregistrer l’approvisionnement.' });
+  } finally {
+    if (connection) connection.release();
+  }
+});
+
+// ==========================================
+// DÉPENSES
+// ==========================================
+
+const EXPENSE_CATEGORIES = [
+  'Transport et livraison',
+  'Loyer',
+  'Eau et électricité',
+  'Salaires',
+  'Emballages',
+  'Publicité',
+  'Entretien et réparations',
+  'Autres',
+];
+
+const isValidDateOnly = (value) => {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(value)) return false;
+  const date = new Date(`${value}T00:00:00.000Z`);
+  return !Number.isNaN(date.getTime()) && date.toISOString().slice(0, 10) === value;
+};
+
+const getExpensePeriod = (query) => {
+  const from = String(query.from || '').trim();
+  const to = String(query.to || '').trim();
+  if (!from && !to) return { from: '', to: '' };
+  if (
+    (from && !isValidDateOnly(from)) ||
+    (to && !isValidDateOnly(to)) ||
+    (from && to && from > to)
+  ) return null;
+  return { from, to };
+};
+
+app.get('/api/expenses', async (req, res) => {
+  const period = getExpensePeriod(req.query);
+  const category = String(req.query.category || '').trim();
+  if (!period) {
+    return res.status(400).json({ error: 'Période invalide.' });
+  }
+  if (category && !EXPENSE_CATEGORIES.includes(category)) {
+    return res.status(400).json({ error: 'Catégorie de dépense invalide.' });
+  }
+
+  try {
+    const conditions = ['merchant_id = ?'];
+    const params = [req.user.merchant_id];
+    if (period.from) {
+      conditions.push('incurred_at >= ?');
+      params.push(period.from);
+    }
+    if (period.to) {
+      conditions.push('incurred_at <= ?');
+      params.push(period.to);
+    }
+    if (category) {
+      conditions.push('category = ?');
+      params.push(category);
+    }
+    const expenses = await rows(
+      `SELECT id, title, category, amount, incurred_at, note, created_at
+       FROM expenses
+       WHERE ${conditions.join(' AND ')}
+       ORDER BY incurred_at DESC, id DESC`,
+      params
+    );
+    res.json(expenses);
+  } catch (error) {
+    logUnexpectedError('Erreur liste dépenses', error);
+    res.status(500).json({ error: 'Impossible de charger les dépenses.' });
+  }
+});
+
+app.post('/api/expenses', async (req, res) => {
+  const title = String(req.body.title || '').trim();
+  const amount = Number(req.body.amount);
+  const incurredAt = String(req.body.incurred_at || '').trim();
+  const category = String(req.body.category || 'Autres').trim();
+  const note = String(req.body.note || '').trim();
+  if (
+    !title || title.length > 255 ||
+    !Number.isFinite(amount) || amount <= 0 ||
+    !isValidDateOnly(incurredAt) ||
+    !EXPENSE_CATEGORIES.includes(category) ||
+    note.length > 255
+  ) return res.status(400).json({ error: 'Libellé, catégorie, date et montant valide obligatoires.' });
+
+  try {
+    const [result] = await pool.query(
+      `INSERT INTO expenses
+        (merchant_id, title, category, amount, incurred_at, note)
+       VALUES (?, ?, ?, ?, ?, ?)`,
+      [
+        req.user.merchant_id,
+        title,
+        category,
+        amount,
+        incurredAt,
+        note || null,
+      ]
+    );
+    res.status(201).json({ id: result.insertId, title });
+  } catch (error) {
+    logUnexpectedError('Erreur création dépense', error);
+    res.status(500).json({ error: 'Impossible d’enregistrer la dépense.' });
+  }
+});
+
+app.put('/api/expenses/:id', async (req, res) => {
+  if (!isPositiveInteger(req.params.id)) {
+    return res.status(400).json({ error: 'Identifiant invalide.' });
+  }
+
+  const title = String(req.body.title || '').trim();
+  const category = String(req.body.category || '').trim();
+  const amount = Number(req.body.amount);
+  const incurredAt = String(req.body.incurred_at || '').trim();
+  const note = String(req.body.note || '').trim();
+  if (
+    !title || title.length > 255 ||
+    !EXPENSE_CATEGORIES.includes(category) ||
+    !Number.isFinite(amount) || amount <= 0 ||
+    !isValidDateOnly(incurredAt) ||
+    note.length > 255
+  ) return res.status(400).json({ error: 'Libellé, catégorie, date et montant valide obligatoires.' });
+
+  try {
+    const expense = await one(
+      'SELECT id FROM expenses WHERE id = ? AND merchant_id = ?',
+      [req.params.id, req.user.merchant_id]
+    );
+    if (!expense) {
+      return res.status(404).json({ error: 'Dépense introuvable.' });
+    }
+
+    await pool.query(
+      `UPDATE expenses
+       SET title = ?, category = ?, amount = ?, incurred_at = ?, note = ?
+       WHERE id = ? AND merchant_id = ?`,
+      [title, category, amount, incurredAt, note || null, req.params.id, req.user.merchant_id]
+    );
+    res.json({ success: true });
+  } catch (error) {
+    logUnexpectedError('Erreur modification dépense', error);
+    res.status(500).json({ error: 'Impossible de modifier la dépense.' });
+  }
+});
+
+app.delete('/api/expenses/:id', async (req, res) => {
+  if (!isPositiveInteger(req.params.id)) {
+    return res.status(400).json({ error: 'Identifiant invalide.' });
+  }
+  try {
+    const [result] = await pool.query(
+      'DELETE FROM expenses WHERE id = ? AND merchant_id = ?',
+      [req.params.id, req.user.merchant_id]
+    );
+    if (result.affectedRows === 0) {
+      return res.status(404).json({ error: 'Dépense introuvable.' });
+    }
+    res.json({ success: true });
+  } catch (error) {
+    logUnexpectedError('Erreur suppression dépense', error);
+    res.status(500).json({ error: 'Impossible de supprimer la dépense.' });
+  }
+});
+
+// ==========================================
+// RAPPORTS ET EXPORTS
+// ==========================================
+
+app.get('/api/reports/summary', async (req, res) => {
+  const period = getExpensePeriod(req.query);
+  if (!period) return res.status(400).json({ error: 'Période invalide.' });
+
+  try {
+    const salesConditions = [
+      'o.merchant_id = ?',
+      "o.status IN ('paid', 'delivered')",
+    ];
+    const salesParams = [req.user.merchant_id];
+    if (period.from) {
+      salesConditions.push('o.created_at >= ?');
+      salesParams.push(period.from);
+    }
+    if (period.to) {
+      salesConditions.push('o.created_at < DATE_ADD(?, INTERVAL 1 DAY)');
+      salesParams.push(period.to);
+    }
+    const [revenue] = await pool.query(
+      `SELECT
+         COALESCE(SUM(oi.quantity * oi.unit_price), 0) AS revenue,
+         COALESCE(SUM(oi.quantity * oi.unit_cost), 0) AS cost_of_goods_sold
+       FROM orders o
+       JOIN order_items oi
+         ON oi.order_id = o.id AND oi.merchant_id = o.merchant_id
+       WHERE ${salesConditions.join(' AND ')}`,
+      salesParams
+    );
+    const periodParams = [req.user.merchant_id];
+    const expenseConditions = ['merchant_id = ?'];
+    const supplyConditions = ['merchant_id = ?'];
+    if (period.from) {
+      expenseConditions.push('incurred_at >= ?');
+      supplyConditions.push('DATE(created_at) >= ?');
+      periodParams.push(period.from);
+    }
+    if (period.to) {
+      expenseConditions.push('incurred_at <= ?');
+      supplyConditions.push('DATE(created_at) <= ?');
+      periodParams.push(period.to);
+    }
+    const [expenses] = await pool.query(
+      `SELECT COALESCE(SUM(amount),0) AS expenses
+       FROM expenses
+       WHERE ${expenseConditions.join(' AND ')}`,
+      [...periodParams]
+    );
+    const [supplies] = await pool.query(
+      `SELECT COALESCE(SUM(total_amount),0) AS supplies
+       FROM supplies
+       WHERE ${supplyConditions.join(' AND ')}`,
+      [...periodParams]
+    );
+
+    const revenueValue = Number(revenue[0]?.revenue || 0);
+    const costOfGoodsSold = Number(revenue[0]?.cost_of_goods_sold || 0);
+    const expenseValue = Number(expenses[0]?.expenses || 0);
+    const supplyValue = Number(supplies[0]?.supplies || 0);
+    res.json({
+      revenue: revenueValue,
+      cost_of_goods_sold: costOfGoodsSold,
+      expenses: expenseValue,
+      supplies: supplyValue,
+      profit: revenueValue - costOfGoodsSold - expenseValue,
+    });
+  } catch (error) {
+    logUnexpectedError('Erreur rapport résumé', error);
+    res.status(500).json({ error: 'Impossible de calculer le rapport.' });
+  }
+});
+
+app.get('/api/reports/analytics', async (req, res) => {
+  const period = getExpensePeriod(req.query);
+  if (!period) return res.status(400).json({ error: 'Période invalide.' });
+  const expenseConditions = ['merchant_id = ?'];
+  const expenseParams = [req.user.merchant_id];
+  const salesConditions = [
+    'o.merchant_id = ?',
+    "o.status IN ('paid', 'delivered')",
+  ];
+  const salesParams = [req.user.merchant_id];
+  if (period.from) {
+    expenseConditions.push('incurred_at >= ?');
+    salesConditions.push('o.created_at >= ?');
+    expenseParams.push(period.from);
+    salesParams.push(period.from);
+  }
+  if (period.to) {
+    expenseConditions.push('incurred_at <= ?');
+    salesConditions.push('o.created_at < DATE_ADD(?, INTERVAL 1 DAY)');
+    expenseParams.push(period.to);
+    salesParams.push(period.to);
+  }
+
+  try {
+    const expensesByCategory = await rows(
+      `SELECT category, COALESCE(SUM(amount), 0) AS total
+       FROM expenses
+      WHERE ${expenseConditions.join(' AND ')}
+       GROUP BY category
+       ORDER BY total DESC`,
+      expenseParams
+    );
+    const expensesByMonth = await rows(
+      `SELECT DATE_FORMAT(incurred_at, '%Y-%m') AS month,
+              COALESCE(SUM(amount), 0) AS expenses
+       FROM expenses
+      WHERE ${expenseConditions.join(' AND ')}
+       GROUP BY month
+       ORDER BY month`,
+      expenseParams
+    );
+    const salesByMonth = await rows(
+      `SELECT DATE_FORMAT(o.created_at, '%Y-%m') AS month,
+              COALESCE(SUM(oi.quantity * oi.unit_price), 0) AS revenue,
+              COALESCE(SUM(oi.quantity * oi.unit_cost), 0) AS cost_of_goods_sold
+       FROM orders o
+       JOIN order_items oi
+         ON oi.order_id = o.id AND oi.merchant_id = o.merchant_id
+       WHERE ${salesConditions.join(' AND ')}
+       GROUP BY month
+       ORDER BY month`,
+      salesParams
+    );
+    const monthly = new Map();
+    for (const row of expensesByMonth) {
+      monthly.set(row.month, { month: row.month, revenue: 0, cost_of_goods_sold: 0, expenses: Number(row.expenses) });
+    }
+    for (const row of salesByMonth) {
+      const current = monthly.get(row.month) || {
+        month: row.month, revenue: 0, cost_of_goods_sold: 0, expenses: 0,
+      };
+      current.revenue = Number(row.revenue);
+      current.cost_of_goods_sold = Number(row.cost_of_goods_sold);
+      monthly.set(row.month, current);
+    }
+    const financialByMonth = [...monthly.values()]
+      .sort((a, b) => a.month.localeCompare(b.month))
+      .map((row) => ({
+        ...row,
+        profit: row.revenue - row.cost_of_goods_sold - row.expenses,
+      }));
+
+    res.json({
+      expenses_by_category: expensesByCategory.map((row) => ({
+        category: row.category,
+        total: Number(row.total),
+      })),
+      financial_by_month: financialByMonth,
+    });
+  } catch (error) {
+    logUnexpectedError('Erreur analyses financières', error);
+    res.status(500).json({ error: 'Impossible de calculer les analyses financières.' });
+  }
+});
+
+app.get('/api/reports/export.csv', async (req, res) => {
+  try {
+    const expenses = await rows(
+      `SELECT title, category, amount, incurred_at, note
+       FROM expenses
+       WHERE merchant_id = ?
+       ORDER BY incurred_at DESC`,
+      [req.user.merchant_id]
+    );
+    const lines = ['Titre,Catégorie,Montant,Date,Note'];
+    for (const expense of expenses) {
+      lines.push([
+        expense.title,
+        expense.category,
+        expense.amount,
+        expense.incurred_at,
+        expense.note || '',
+      ].map((value) => `"${String(value).replaceAll('"', '""')}"`).join(','));
+    }
+    res.setHeader('Content-Type', 'text/csv; charset=utf-8');
+    res.setHeader('Content-Disposition', 'attachment; filename="ministock-depenses.csv"');
+    res.send(`\ufeff${lines.join('\n')}`);
+  } catch (error) {
+    logUnexpectedError('Erreur export CSV', error);
+    res.status(500).json({ error: 'Impossible d’exporter les dépenses.' });
+  }
+});
+
+app.get('/api/reports/print', async (req, res) => {
+  const expenses = await rows(
+    `SELECT title, category, amount, incurred_at
+     FROM expenses
+     WHERE merchant_id = ?
+     ORDER BY incurred_at DESC`,
+    [req.user.merchant_id]
+  );
+  const rowsHtml = expenses.map((expense) =>
+    `<tr><td>${String(expense.title).replace(/[<>&]/g, '')}</td><td>${expense.category}</td><td>${Number(expense.amount).toLocaleString('fr-FR')} F</td><td>${expense.incurred_at}</td></tr>`
+  ).join('');
+
+  res.type('html').send(`<!doctype html><html><head><meta charset="utf-8"><title>Rapport MiniStock</title><style>@media print{button{display:none}}body{font-family:Arial;padding:24px}table{width:100%;border-collapse:collapse}th,td{border:1px solid #ddd;padding:8px;text-align:left}</style></head><body><h1>Rapport MiniStock</h1><button onclick="window.print()">Imprimer / enregistrer en PDF</button><table><thead><tr><th>Titre</th><th>Catégorie</th><th>Montant</th><th>Date</th></tr></thead><tbody>${rowsHtml || '<tr><td colspan="4">Aucune dépense</td></tr>'}</tbody></table></body></html>`);
 });
 
 // ==========================================

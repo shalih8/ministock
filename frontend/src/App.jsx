@@ -16,6 +16,17 @@ const NEXT = {
   cancelled: [],
 }
 
+const EXPENSE_CATEGORIES = [
+  'Transport et livraison',
+  'Loyer',
+  'Eau et électricité',
+  'Salaires',
+  'Emballages',
+  'Publicité',
+  'Entretien et réparations',
+  'Autres',
+]
+
 const emptyForm = {
   name: '',
   sku: '',
@@ -48,6 +59,10 @@ export default function App() {
   const [loginLoading, setLoginLoading] = useState(false)
   const [verificationMessage, setVerificationMessage] = useState('')
   const [resendingVerification, setResendingVerification] = useState(false)
+  const [resetToken, setResetToken] = useState('')
+  const [resetPassword, setResetPassword] = useState('')
+  const [resetPasswordConfirmation, setResetPasswordConfirmation] = useState('')
+  const [resetLoading, setResetLoading] = useState(false)
 
   // INSCRIPTION PUBLIQUE
   const [showRegister, setShowRegister] = useState(false)
@@ -82,6 +97,9 @@ export default function App() {
     stock_value: 0,
     sales_count: 0,
     revenue: 0,
+    cost_of_goods_sold: 0,
+    expenses: 0,
+    profit: 0,
     low_stock: 0,
     out_of_stock: 0,
     sales_by_day: [],
@@ -104,6 +122,43 @@ export default function App() {
   const [lines, setLines] = useState([
     { product_id: '', quantity: 1 },
   ])
+  const [suppliers, setSuppliers] = useState([])
+  const [supplies, setSupplies] = useState([])
+  const [expenses, setExpenses] = useState([])
+  const [reportSummary, setReportSummary] = useState({
+    revenue: 0,
+    cost_of_goods_sold: 0,
+    expenses: 0,
+    supplies: 0,
+    profit: 0,
+  })
+  const [reportAnalytics, setReportAnalytics] = useState({
+    expenses_by_category: [],
+    financial_by_month: [],
+  })
+  const [managementLoading, setManagementLoading] = useState(false)
+  const [expensePeriod, setExpensePeriod] = useState({ from: '', to: '' })
+  const [expenseCategoryFilter, setExpenseCategoryFilter] = useState('')
+  const [editingExpenseId, setEditingExpenseId] = useState(null)
+  const [supplierForm, setSupplierForm] = useState({
+    name: '',
+    phone: '',
+    email: '',
+    address: '',
+  })
+  const [supplyDraft, setSupplyDraft] = useState({
+    supplier_id: '',
+    reference: '',
+    note: '',
+    items: [{ product_id: '', quantity: 1, unit_cost: '' }],
+  })
+  const [expenseForm, setExpenseForm] = useState({
+    title: '',
+    category: 'Autres',
+    amount: '',
+    incurred_at: new Date().toISOString().slice(0, 10),
+    note: '',
+  })
 
   const isAdmin = authUser?.role === 'admin'
 
@@ -183,6 +238,11 @@ export default function App() {
     }
   }, [])
 
+  useEffect(() => {
+    const token = new URLSearchParams(window.location.search).get('reset')
+    if (token) setResetToken(token)
+  }, [])
+
   // CONNEXION
   const handleLogin = async (event) => {
     event.preventDefault()
@@ -247,6 +307,60 @@ export default function App() {
       setLoginError(err.message || 'Impossible de renvoyer le lien.')
     } finally {
       setResendingVerification(false)
+    }
+  }
+
+  const handleForgotPassword = async () => {
+    if (!loginEmail.trim()) {
+      setLoginError('Saisis ton adresse e-mail pour demander un lien.')
+      return
+    }
+
+    try {
+      const response = await fetch(`${API}/auth/forgot-password`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        credentials: 'include',
+        cache: 'no-store',
+        body: JSON.stringify({ email: loginEmail.trim() }),
+      })
+      const data = await response.json()
+      if (!response.ok) throw new Error(data.error || 'Impossible d’envoyer la demande.')
+      setVerificationMessage(data.message)
+    } catch (err) {
+      setLoginError(err.message || 'Impossible d’envoyer la demande.')
+    }
+  }
+
+  const handleResetPassword = async (event) => {
+    event.preventDefault()
+    setResetLoading(true)
+    setLoginError('')
+
+    try {
+      const response = await fetch(`${API}/auth/reset-password`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        credentials: 'include',
+        cache: 'no-store',
+        body: JSON.stringify({
+          token: resetToken,
+          password: resetPassword,
+          password_confirmation: resetPasswordConfirmation,
+        }),
+      })
+      const data = await response.json()
+      if (!response.ok) throw new Error(data.error || 'Impossible de réinitialiser le mot de passe.')
+
+      setVerificationMessage(data.message)
+      setResetToken('')
+      setResetPassword('')
+      setResetPasswordConfirmation('')
+      window.history.replaceState({}, '', window.location.pathname)
+    } catch (err) {
+      setLoginError(err.message || 'Impossible de réinitialiser le mot de passe.')
+    } finally {
+      setResetLoading(false)
     }
   }
 
@@ -327,6 +441,162 @@ export default function App() {
       setLoginPassword('')
     } catch (err) {
       setMessage(err.message || 'Impossible de se déconnecter.')
+    }
+  }
+
+  const handleChangePassword = async () => {
+    const currentPassword = window.prompt('Mot de passe actuel')
+    if (!currentPassword) return
+    const password = window.prompt('Nouveau mot de passe (12 caractères minimum)')
+    if (!password) return
+    const passwordConfirmation = window.prompt('Confirmer le nouveau mot de passe')
+    if (!passwordConfirmation) return
+
+    try {
+      const response = await fetch(`${API}/auth/change-password`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        credentials: 'include',
+        cache: 'no-store',
+        body: JSON.stringify({
+          current_password: currentPassword,
+          password,
+          password_confirmation: passwordConfirmation,
+        }),
+      })
+      const data = await response.json()
+      if (!response.ok) throw new Error(data.error || 'Impossible de modifier le mot de passe.')
+      setNotice(data.message)
+    } catch (err) {
+      setError(err.message || 'Impossible de modifier le mot de passe.')
+    }
+  }
+
+  const saveSupplier = async (event) => {
+    event.preventDefault()
+    try {
+      const response = await fetch(`${API}/suppliers`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        credentials: 'include',
+        body: JSON.stringify(supplierForm),
+      })
+      const data = await response.json()
+      if (!response.ok) throw new Error(data.error || 'Impossible d’ajouter le fournisseur.')
+      setSupplierForm({ name: '', phone: '', email: '', address: '' })
+      setNotice('Fournisseur ajouté.')
+      await loadBusiness()
+    } catch (err) {
+      setError(err.message)
+    }
+  }
+
+  const deleteSupplier = async (id) => {
+    if (!window.confirm('Archiver ce fournisseur ?')) return
+    const response = await fetch(`${API}/suppliers/${id}`, {
+      method: 'DELETE',
+      credentials: 'include',
+    })
+    if (!response.ok) {
+      setError('Impossible de supprimer le fournisseur.')
+      return
+    }
+    setNotice('Fournisseur archivé.')
+    await loadBusiness()
+  }
+
+  const addSupply = async (event) => {
+    event.preventDefault()
+    try {
+      const payload = {
+        ...supplyDraft,
+        supplier_id: supplyDraft.supplier_id ? Number(supplyDraft.supplier_id) : null,
+      }
+      const response = await fetch(`${API}/supplies`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        credentials: 'include',
+        body: JSON.stringify(payload),
+      })
+      const data = await response.json()
+      if (!response.ok) throw new Error(data.error || 'Impossible d’ajouter l’approvisionnement.')
+      setSupplyDraft({
+        supplier_id: '',
+        reference: '',
+        note: '',
+        items: [{ product_id: '', quantity: 1, unit_cost: '' }],
+      })
+      setNotice('Approvisionnement enregistré et stock augmenté.')
+      await loadAll()
+      await loadBusiness()
+    } catch (err) {
+      setError(err.message)
+    }
+  }
+
+  const saveExpense = async (event) => {
+    event.preventDefault()
+    try {
+      const url = editingExpenseId
+        ? `${API}/expenses/${editingExpenseId}`
+        : `${API}/expenses`
+      const response = await fetch(url, {
+        method: editingExpenseId ? 'PUT' : 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        credentials: 'include',
+        body: JSON.stringify(expenseForm),
+      })
+      const data = await response.json()
+      if (!response.ok) throw new Error(data.error || 'Impossible d’enregistrer la dépense.')
+      setExpenseForm({
+        title: '',
+        category: 'Autres',
+        amount: '',
+        incurred_at: new Date().toISOString().slice(0, 10),
+        note: '',
+      })
+      setEditingExpenseId(null)
+      setNotice(editingExpenseId ? 'Dépense modifiée.' : 'Dépense enregistrée.')
+      await loadBusiness()
+    } catch (err) {
+      setError(err.message)
+    }
+  }
+
+  const editExpense = (expense) => {
+    setEditingExpenseId(expense.id)
+    setExpenseForm({
+      title: expense.title,
+      category: expense.category,
+      amount: String(expense.amount),
+      incurred_at: String(expense.incurred_at).slice(0, 10),
+      note: expense.note || '',
+    })
+  }
+
+  const deleteExpense = async (id) => {
+    if (!window.confirm('Supprimer cette dépense ?')) return
+    try {
+      const response = await fetch(`${API}/expenses/${id}`, {
+        method: 'DELETE',
+        credentials: 'include',
+      })
+      const data = await response.json()
+      if (!response.ok) throw new Error(data.error || 'Impossible de supprimer la dépense.')
+      if (editingExpenseId === id) {
+        setEditingExpenseId(null)
+        setExpenseForm({
+          title: '',
+          category: 'Autres',
+          amount: '',
+          incurred_at: new Date().toISOString().slice(0, 10),
+          note: '',
+        })
+      }
+      setNotice('Dépense supprimée.')
+      await loadBusiness()
+    } catch (err) {
+      setError(err.message)
     }
   }
 
@@ -448,6 +718,76 @@ export default function App() {
   useEffect(() => {
     if (authenticated) loadAll()
   }, [authenticated, loadAll])
+
+  const loadBusiness = useCallback(async () => {
+    if (!authenticated) return
+    setManagementLoading(true)
+    setError('')
+
+    try {
+      const periodParams = new URLSearchParams()
+      if (expensePeriod.from) periodParams.set('from', expensePeriod.from)
+      if (expensePeriod.to) periodParams.set('to', expensePeriod.to)
+      const expenseParams = new URLSearchParams(periodParams)
+      if (expenseCategoryFilter) expenseParams.set('category', expenseCategoryFilter)
+      const querySuffix = (params) => {
+        params.set('t', String(Date.now()))
+        return params.toString()
+      }
+
+      const responses = await Promise.all([
+        fetch(`${API}/suppliers?t=${Date.now()}`, { credentials: 'include', cache: 'no-store' }),
+        fetch(`${API}/supplies?t=${Date.now()}`, { credentials: 'include', cache: 'no-store' }),
+        fetch(`${API}/expenses?${querySuffix(expenseParams)}`, { credentials: 'include', cache: 'no-store' }),
+        fetch(`${API}/reports/summary?${querySuffix(new URLSearchParams(periodParams))}`, { credentials: 'include', cache: 'no-store' }),
+        fetch(`${API}/reports/analytics?${querySuffix(new URLSearchParams(periodParams))}`, { credentials: 'include', cache: 'no-store' }),
+      ])
+
+      if (responses.some((response) => response.status === 401)) {
+        setAuthenticated(false)
+        setAuthUser(null)
+        setError('Ta session a expiré. Reconnecte-toi.')
+        return
+      }
+
+      const failedIndex = responses.findIndex((response) => !response.ok)
+      const failedResponse = responses[failedIndex]
+      if (failedResponse) {
+        let message = 'Impossible de charger les données de gestion.'
+        if (failedResponse.headers.get('content-type')?.includes('application/json')) {
+          const body = await failedResponse.json()
+          if (body.error) message = body.error
+        } else if (failedResponse.status === 404) {
+          message = 'Une route de gestion est absente du serveur (404). Le backend doit être déployé à jour.'
+        }
+        throw new Error(message)
+      }
+
+      const [supplierData, supplyData, expenseData, reportData, analyticsData] = await Promise.all(
+        responses.map((response) => {
+          if (!response.headers.get('content-type')?.includes('application/json')) {
+            throw new Error(`Le serveur a renvoyé une réponse invalide pour les données de gestion (HTTP ${response.status}).`)
+          }
+          return response.json()
+        })
+      )
+      setSuppliers(supplierData)
+      setSupplies(supplyData)
+      setExpenses(expenseData)
+      setReportSummary(reportData)
+      setReportAnalytics(analyticsData)
+    } catch (err) {
+      setError(err.message || 'Impossible de charger les données de gestion.')
+    } finally {
+      setManagementLoading(false)
+    }
+  }, [authenticated, expensePeriod.from, expensePeriod.to, expenseCategoryFilter])
+
+  useEffect(() => {
+    if (authenticated && tab === 'management') {
+      loadBusiness()
+    }
+  }, [authenticated, tab, loadBusiness])
 
   // RECHERCHE ET FILTRES
   useEffect(() => {
@@ -895,7 +1235,50 @@ export default function App() {
         justifyContent: 'center',
         padding: '20px',
       }}>
-        {showRegister ? (
+        {resetToken ? (
+          <form
+            onSubmit={handleResetPassword}
+            className="panel"
+            style={{ width: '100%', maxWidth: '420px', padding: '32px', boxSizing: 'border-box' }}
+          >
+            <p className="eyebrow">RÉINITIALISATION</p>
+            <h1 style={{ marginBottom: '8px' }}>Nouveau mot de passe</h1>
+            {loginError && <p className="error" role="alert">{loginError}</p>}
+            {verificationMessage && <p className="ok" role="status">{verificationMessage}</p>}
+
+            <label htmlFor="reset-password" style={{ display: 'block', marginBottom: '8px' }}>
+              Nouveau mot de passe
+            </label>
+            <input
+              id="reset-password"
+              type="password"
+              minLength={12}
+              autoComplete="new-password"
+              required
+              value={resetPassword}
+              onChange={(e) => setResetPassword(e.target.value)}
+              style={{ width: '100%', boxSizing: 'border-box', marginBottom: '18px' }}
+            />
+
+            <label htmlFor="reset-password-confirmation" style={{ display: 'block', marginBottom: '8px' }}>
+              Confirmer le mot de passe
+            </label>
+            <input
+              id="reset-password-confirmation"
+              type="password"
+              minLength={12}
+              autoComplete="new-password"
+              required
+              value={resetPasswordConfirmation}
+              onChange={(e) => setResetPasswordConfirmation(e.target.value)}
+              style={{ width: '100%', boxSizing: 'border-box', marginBottom: '20px' }}
+            />
+
+            <button type="submit" className="primary" disabled={resetLoading} style={{ width: '100%' }}>
+              {resetLoading ? 'Modification...' : 'Enregistrer le nouveau mot de passe'}
+            </button>
+          </form>
+        ) : showRegister ? (
           <form
             onSubmit={handleRegister}
             className="panel"
@@ -1086,6 +1469,15 @@ export default function App() {
                 : 'Renvoyer le lien de vérification'}
             </button>
 
+            <button
+              type="button"
+              className="link-button"
+              onClick={handleForgotPassword}
+              style={{ width: '100%', marginTop: '10px' }}
+            >
+              Mot de passe oublié
+            </button>
+
             <p className="sub" style={{ textAlign: 'center', marginTop: '20px' }}>
               Tu n'as pas encore de compte ?
             </p>
@@ -1143,6 +1535,14 @@ export default function App() {
           <button
             type="button"
             className="secondary"
+            onClick={handleChangePassword}
+          >
+            Modifier mot de passe
+          </button>
+
+          <button
+            type="button"
+            className="secondary"
             onClick={handleLogout}
           >
             Déconnexion
@@ -1155,6 +1555,7 @@ export default function App() {
           ['dashboard', 'Dashboard'],
           ['products', 'Produits'],
           ['orders', 'Ventes & commandes'],
+          ['management', 'Fournisseurs & comptabilité'],
           ['trash', `Corbeille (${trashedProducts.length})`],
           ...(isAdmin ? [['admin', `Administration (${adminNotifications.pending_count})`]] : []),
         ].map(([key, label]) => (
@@ -1345,6 +1746,29 @@ export default function App() {
               <small>
                 {overview.out_of_stock} rupture(s), {overview.low_stock} faible(s)
               </small>
+            </div>
+          </div>
+
+          <div className="metric-grid financial-overview">
+            <div className="metric green">
+              <span>Chiffre d’affaires</span>
+              <strong>{money(overview.revenue)}</strong>
+              <small>ventes payées ou livrées</small>
+            </div>
+            <div className="metric purple">
+              <span>Coût des ventes</span>
+              <strong>{money(overview.cost_of_goods_sold)}</strong>
+              <small>coût des marchandises vendues</small>
+            </div>
+            <div className="metric orange">
+              <span>Dépenses de fonctionnement</span>
+              <strong>{money(overview.expenses)}</strong>
+              <small>hors achats de marchandises</small>
+            </div>
+            <div className="metric blue">
+              <span>Bénéfice estimé</span>
+              <strong>{money(overview.profit)}</strong>
+              <small>CA − coût des ventes − dépenses</small>
             </div>
           </div>
 
@@ -1769,6 +2193,371 @@ export default function App() {
               )}
             </div>
           ))}
+        </section>
+      )}
+
+      {/* FOURNISSEURS, APPROVISIONNEMENTS ET COMPTABILITÉ */}
+      {tab === 'management' && (
+        <section>
+          <div className="section-heading">
+            <div>
+              <p className="eyebrow">GESTION AVANCÉE</p>
+              <h2>Fournisseurs & comptabilité</h2>
+              <p className="sub">Approvisionnements, dépenses et rentabilité de la boutique.</p>
+            </div>
+            <button
+              type="button"
+              className="secondary"
+              onClick={loadBusiness}
+              disabled={managementLoading}
+            >
+              {managementLoading ? 'Chargement...' : 'Actualiser'}
+            </button>
+          </div>
+
+          <div className="metric-grid financial-grid">
+            <div className="metric green">
+              <span>Chiffre d’affaires</span>
+              <strong>{money(reportSummary.revenue)}</strong>
+            </div>
+            <div className="metric purple">
+              <span>Coût des marchandises vendues</span>
+              <strong>{money(reportSummary.cost_of_goods_sold)}</strong>
+            </div>
+            <div className="metric orange">
+              <span>Dépenses de fonctionnement</span>
+              <strong>{money(reportSummary.expenses)}</strong>
+            </div>
+            <div className="metric blue">
+              <span>Bénéfice estimé</span>
+              <strong>{money(reportSummary.profit)}</strong>
+            </div>
+            <div className="metric blue">
+              <span>Achats de marchandises</span>
+              <strong>{money(reportSummary.supplies)}</strong>
+              <small>approvisionnements, non déduits du bénéfice</small>
+            </div>
+          </div>
+          <p className="sub financial-note">
+            Le coût des ventes est calculé au coût moyen pondéré enregistré à chaque vente.
+            Les anciens articles sont estimés avec le prix d’achat actuel disponible lors de la mise à jour.
+          </p>
+
+          <div className="management-actions">
+            <button
+              type="button"
+              className="secondary"
+              onClick={() => window.open(`${API}/reports/export.csv`, '_blank', 'noopener')}
+            >
+              Exporter les dépenses CSV
+            </button>
+            <button
+              type="button"
+              className="secondary"
+              onClick={() => window.open(`${API}/reports/print`, '_blank', 'noopener')}
+            >
+              Rapport PDF imprimable
+            </button>
+          </div>
+
+          <div className="dashboard-columns management-columns">
+            <div className="panel">
+              <h3>Dépenses par catégorie</h3>
+              {reportAnalytics.expenses_by_category.map((item) => (
+                <div className="alert-row" key={item.category}>
+                  <strong>{item.category}</strong>
+                  <b>{money(item.total)}</b>
+                </div>
+              ))}
+              {!reportAnalytics.expenses_by_category.length && (
+                <p className="empty">Aucune dépense pour cette période.</p>
+              )}
+            </div>
+            <div className="panel">
+              <h3>Évolution et comparaison mensuelle</h3>
+              <div className="table-wrap">
+                <table>
+                  <thead>
+                    <tr>
+                      <th>Mois</th>
+                      <th>CA</th>
+                      <th>Coût des ventes</th>
+                      <th>Dépenses</th>
+                      <th>Bénéfice</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {reportAnalytics.financial_by_month.map((month) => (
+                      <tr key={month.month}>
+                        <td>{month.month}</td>
+                        <td>{money(month.revenue)}</td>
+                        <td>{money(month.cost_of_goods_sold)}</td>
+                        <td>{money(month.expenses)}</td>
+                        <td>{money(month.profit)}</td>
+                      </tr>
+                    ))}
+                    {!reportAnalytics.financial_by_month.length && (
+                      <tr><td colSpan="5" className="empty">Aucune donnée financière.</td></tr>
+                    )}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+          </div>
+
+          <div className="dashboard-columns management-columns">
+            <div className="panel">
+              <h3>Fournisseurs</h3>
+              <form className="stacked-form" onSubmit={saveSupplier}>
+                <input
+                  placeholder="Nom du fournisseur"
+                  value={supplierForm.name}
+                  onChange={(e) => setSupplierForm({ ...supplierForm, name: e.target.value })}
+                  required
+                />
+                <input
+                  placeholder="Téléphone"
+                  value={supplierForm.phone}
+                  onChange={(e) => setSupplierForm({ ...supplierForm, phone: e.target.value })}
+                />
+                <input
+                  type="email"
+                  placeholder="E-mail"
+                  value={supplierForm.email}
+                  onChange={(e) => setSupplierForm({ ...supplierForm, email: e.target.value })}
+                />
+                <input
+                  placeholder="Adresse"
+                  value={supplierForm.address}
+                  onChange={(e) => setSupplierForm({ ...supplierForm, address: e.target.value })}
+                />
+                <button type="submit" className="primary">Ajouter</button>
+              </form>
+              {suppliers.map((supplier) => (
+                <div className="alert-row" key={supplier.id}>
+                  <div>
+                    <strong>{supplier.name}</strong>
+                    <small>{supplier.phone || supplier.email || supplier.address || 'Aucun contact'}</small>
+                  </div>
+                  <button type="button" className="del" onClick={() => deleteSupplier(supplier.id)}>
+                    Archiver
+                  </button>
+                </div>
+              ))}
+              {!suppliers.length && <p className="empty">Aucun fournisseur.</p>}
+            </div>
+
+            <div className="panel">
+              <h3>Nouvel approvisionnement</h3>
+              <form className="stacked-form" onSubmit={addSupply}>
+                <select
+                  value={supplyDraft.supplier_id}
+                  onChange={(e) => setSupplyDraft({ ...supplyDraft, supplier_id: e.target.value })}
+                >
+                  <option value="">Fournisseur (facultatif)</option>
+                  {suppliers.map((supplier) => (
+                    <option key={supplier.id} value={supplier.id}>{supplier.name}</option>
+                  ))}
+                </select>
+                <input
+                  placeholder="Référence"
+                  value={supplyDraft.reference}
+                  onChange={(e) => setSupplyDraft({ ...supplyDraft, reference: e.target.value })}
+                />
+                {supplyDraft.items.map((item, index) => (
+                  <div className="line" key={index}>
+                    <select
+                      value={item.product_id}
+                      onChange={(e) => {
+                        const items = supplyDraft.items.map((line, i) =>
+                          i === index ? { ...line, product_id: e.target.value } : line
+                        )
+                        setSupplyDraft({ ...supplyDraft, items })
+                      }}
+                      required
+                    >
+                      <option value="">Produit</option>
+                      {products.map((product) => (
+                        <option key={product.id} value={product.id}>{product.name}</option>
+                      ))}
+                    </select>
+                    <input
+                      type="number"
+                      min="1"
+                      value={item.quantity}
+                      onChange={(e) => {
+                        const items = supplyDraft.items.map((line, i) =>
+                          i === index ? { ...line, quantity: Number(e.target.value) } : line
+                        )
+                        setSupplyDraft({ ...supplyDraft, items })
+                      }}
+                      required
+                    />
+                    <input
+                      type="number"
+                      min="0"
+                      step="0.01"
+                      placeholder="Coût unitaire"
+                      value={item.unit_cost}
+                      onChange={(e) => {
+                        const items = supplyDraft.items.map((line, i) =>
+                          i === index ? { ...line, unit_cost: e.target.value } : line
+                        )
+                        setSupplyDraft({ ...supplyDraft, items })
+                      }}
+                      required
+                    />
+                  </div>
+                ))}
+                <button
+                  type="button"
+                  className="secondary"
+                  onClick={() => setSupplyDraft({
+                    ...supplyDraft,
+                    items: [...supplyDraft.items, { product_id: '', quantity: 1, unit_cost: '' }],
+                  })}
+                >
+                  Ajouter une ligne
+                </button>
+                <input
+                  placeholder="Note"
+                  value={supplyDraft.note}
+                  onChange={(e) => setSupplyDraft({ ...supplyDraft, note: e.target.value })}
+                />
+                <button type="submit" className="primary">Enregistrer l’approvisionnement</button>
+              </form>
+              {supplies.map((supply) => (
+                <div className="alert-row" key={supply.id}>
+                  <div>
+                    <strong>{supply.supplier_name || 'Fournisseur non spécifié'}</strong>
+                    <small>{supply.reference || formatDate(supply.created_at)}</small>
+                  </div>
+                  <b>{money(supply.total_amount)}</b>
+                </div>
+              ))}
+            </div>
+          </div>
+
+          <div className="dashboard-columns management-columns">
+            <div className="panel">
+              <h3>{editingExpenseId ? 'Modifier la dépense' : 'Dépenses de fonctionnement'}</h3>
+              <p className="sub">Les achats destinés à la revente s’enregistrent séparément dans Approvisionnements.</p>
+              <form className="stacked-form" onSubmit={saveExpense}>
+                <input
+                  placeholder="Libellé de la dépense"
+                  value={expenseForm.title}
+                  onChange={(e) => setExpenseForm({ ...expenseForm, title: e.target.value })}
+                  required
+                />
+                <select
+                  value={expenseForm.category}
+                  onChange={(e) => setExpenseForm({ ...expenseForm, category: e.target.value })}
+                >
+                  {EXPENSE_CATEGORIES.map((item) => (
+                    <option key={item} value={item}>{item}</option>
+                  ))}
+                </select>
+                <input
+                  type="number"
+                  min="0.01"
+                  step="0.01"
+                  placeholder="Montant"
+                  value={expenseForm.amount}
+                  onChange={(e) => setExpenseForm({ ...expenseForm, amount: e.target.value })}
+                  required
+                />
+                <input
+                  type="date"
+                  value={expenseForm.incurred_at}
+                  onChange={(e) => setExpenseForm({ ...expenseForm, incurred_at: e.target.value })}
+                  required
+                />
+                <textarea
+                  placeholder="Description complémentaire"
+                  value={expenseForm.note}
+                  onChange={(e) => setExpenseForm({ ...expenseForm, note: e.target.value })}
+                />
+                <button type="submit" className="primary">
+                  {editingExpenseId ? 'Enregistrer les modifications' : 'Ajouter la dépense'}
+                </button>
+                {editingExpenseId && (
+                  <button
+                    type="button"
+                    className="secondary"
+                    onClick={() => {
+                      setEditingExpenseId(null)
+                      setExpenseForm({
+                        title: '',
+                        category: 'Autres',
+                        amount: '',
+                        incurred_at: new Date().toISOString().slice(0, 10),
+                        note: '',
+                      })
+                    }}
+                  >
+                    Annuler
+                  </button>
+                )}
+              </form>
+            </div>
+
+            <div className="panel">
+              <h3>Historique des dépenses</h3>
+              <div className="expense-filters">
+                <label>
+                  Du
+                  <input
+                    type="date"
+                    value={expensePeriod.from}
+                    onChange={(e) => setExpensePeriod({ ...expensePeriod, from: e.target.value })}
+                  />
+                </label>
+                <label>
+                  Au
+                  <input
+                    type="date"
+                    value={expensePeriod.to}
+                    onChange={(e) => setExpensePeriod({ ...expensePeriod, to: e.target.value })}
+                  />
+                </label>
+                <label>
+                  Catégorie
+                  <select
+                    value={expenseCategoryFilter}
+                    onChange={(e) => setExpenseCategoryFilter(e.target.value)}
+                  >
+                    <option value="">Toutes</option>
+                    {EXPENSE_CATEGORIES.map((item) => (
+                      <option key={item} value={item}>{item}</option>
+                    ))}
+                  </select>
+                </label>
+              </div>
+              <p className="sub">Vous pouvez renseigner une seule borne ou les deux.</p>
+              <p className="expense-total">
+                Total des dépenses affichées : {money(expenses.reduce((total, item) => total + Number(item.amount || 0), 0))}
+              </p>
+              {expenses.map((expense) => (
+                <div className="alert-row" key={expense.id}>
+                  <div>
+                    <strong>{expense.title}</strong>
+                    <small>
+                      {expense.category} · {String(expense.incurred_at).slice(0, 10)}
+                      {expense.note ? ` · ${expense.note}` : ''}
+                    </small>
+                  </div>
+                  <b>{money(expense.amount)}</b>
+                  <button type="button" className="secondary" onClick={() => editExpense(expense)}>
+                    Modifier
+                  </button>
+                  <button type="button" className="del" onClick={() => deleteExpense(expense.id)}>
+                    Supprimer
+                  </button>
+                </div>
+              ))}
+              {!expenses.length && <p className="empty">Aucune dépense enregistrée.</p>}
+            </div>
+          </div>
         </section>
       )}
 

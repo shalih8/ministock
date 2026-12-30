@@ -1,0 +1,17 @@
+{
+  "name": "MiniStock",
+  "short_name": "MiniStock",
+  "description": "Gestion des produits, stocks, ventes et comptabilité.",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#f5f7fb",
+  "theme_color": "#2563eb",
+  "icons": [
+    {
+      "src": "/favicon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any"
+    }
+  ]
+}
