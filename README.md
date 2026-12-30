@@ -71,7 +71,11 @@ npm install
 
 Créer un fichier .env dans le dossier backend :
 
+```env
 DATABASE_URL=mysql://root:VOTRE_MOT_DE_PASSE@localhost:3306/ministock
+SESSION_SECRET=UNE_VALEUR_ALEATOIRE_LONGUE_ET_UNIQUE
+FRONTEND_URL=http://localhost:5173
+```
 
 Remplacer VOTRE_MOT_DE_PASSE par le mot de passe MySQL local.
 
@@ -118,18 +122,74 @@ ministock/
 
 Évolutions prévues
 
-* Authentification et gestion des comptes utilisateurs.
 * Modification et récupération du mot de passe.
-* Gestion de plusieurs commerçants avec isolation des données.
 * Gestion des fournisseurs.
 * Gestion des approvisionnements.
 * Suivi des dépenses et de la rentabilité.
 * Rapports avancés et export PDF/Excel.
 * Application installable (PWA).
-* Hébergement et mise en ligne.
+
+Fonctionnalités complémentaires implémentées
+
+* Inscription des commerçants avec approbation administrateur.
+* Vérification de l'adresse e-mail avec lien temporaire.
+* Préparation de l'envoi Brevo.
+* Paiements partiels et historique des versements.
+* Isolation des données par boutique.
+* Tests API automatisés avec Vitest et Supertest.
+
+Tests
+
+```bash
+cd backend
+npm test
+```
+
+```bash
+cd frontend
+npm run lint
+npm run build
+```
+
+Déploiement Docker
+
+```bash
+Copy-Item .env.example .env
+docker compose up --build
+```
+
+Variables principales dans `.env` :
+
+* `MYSQL_ROOT_PASSWORD`
+* `MYSQL_DATABASE`
+* `MYSQL_USER`
+* `MYSQL_PASSWORD`
+* `SESSION_SECRET`
+* `FRONTEND_URL`
+* `BREVO_API_KEY`
+* `BREVO_SENDER_EMAIL`
+* `BREVO_SENDER_NAME`
+
+Déploiement Railway
+
+Le dépôt est préparé pour Railway avec `railway.json`, le `Dockerfile` multi-stage et la route de santé `/healthz`.
+
+1. Créer un projet Railway et ajouter un service MySQL.
+2. Ajouter le dépôt GitHub comme service d’application. Railway détectera le Dockerfile à la racine.
+3. Dans les variables du service applicatif, définir :
+   * `DATABASE_URL` en référence à la variable `MYSQL_URL` du service MySQL (par exemple `${{MySQL.MYSQL_URL}}`, en adaptant le nom du service).
+   * `SESSION_SECRET` avec une valeur aléatoire longue et unique.
+   * `FRONTEND_URL` avec le domaine HTTPS généré par Railway.
+   * `BREVO_API_KEY` et `BREVO_SENDER_EMAIL` lorsque les identifiants Brevo sont disponibles.
+4. Générer un domaine public pour le service applicatif, puis vérifier `/healthz`.
+5. Contrôler les logs du premier démarrage : `initDb` applique les migrations avant d’accepter les requêtes.
+
+Ne pas publier les variables secrètes dans GitHub. Les changements de schéma sont appliqués automatiquement au démarrage ; faire une sauvegarde de la base avant le premier déploiement sur une base existante.
 
 Auteur
 
 Projet développé dans le cadre d’un apprentissage Full-Stack.
 
 Dépôt GitHub : https://github.com/shalih8/ministock
+
+Guide de présentation : [PORTFOLIO.md](./PORTFOLIO.md)
