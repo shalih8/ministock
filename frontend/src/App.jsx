@@ -118,6 +118,8 @@ export default function App() {
   const [form, setForm] = useState(emptyForm)
   const [editingId, setEditingId] = useState(null)
   const [customer, setCustomer] = useState('')
+  const [customerPhone, setCustomerPhone] = useState('')
+  const [customerDueAt, setCustomerDueAt] = useState('')
   const [paymentMethod, setPaymentMethod] = useState('Espèces')
   const [lines, setLines] = useState([
     { product_id: '', quantity: 1 },
@@ -125,6 +127,13 @@ export default function App() {
   const [suppliers, setSuppliers] = useState([])
   const [supplies, setSupplies] = useState([])
   const [expenses, setExpenses] = useState([])
+  const [cashAccounts, setCashAccounts] = useState([])
+  const [cashTransactions, setCashTransactions] = useState([])
+  const [financialSummary, setFinancialSummary] = useState({
+    receivable: 0,
+    debt: 0,
+    cash_balance: 0,
+  })
   const [reportSummary, setReportSummary] = useState({
     revenue: 0,
     cost_of_goods_sold: 0,
@@ -136,7 +145,6 @@ export default function App() {
     expenses_by_category: [],
     financial_by_month: [],
   })
-  const [managementLoading, setManagementLoading] = useState(false)
   const [expensePeriod, setExpensePeriod] = useState({ from: '', to: '' })
   const [expenseCategoryFilter, setExpenseCategoryFilter] = useState('')
   const [editingExpenseId, setEditingExpenseId] = useState(null)
@@ -149,6 +157,7 @@ export default function App() {
   const [supplyDraft, setSupplyDraft] = useState({
     supplier_id: '',
     reference: '',
+    due_at: '',
     note: '',
     items: [{ product_id: '', quantity: 1, unit_cost: '' }],
   })
@@ -523,6 +532,7 @@ export default function App() {
       setSupplyDraft({
         supplier_id: '',
         reference: '',
+        due_at: '',
         note: '',
         items: [{ product_id: '', quantity: 1, unit_cost: '' }],
       })
@@ -721,71 +731,50 @@ export default function App() {
 
   const loadBusiness = useCallback(async () => {
     if (!authenticated) return
-    setManagementLoading(true)
-    setError('')
-
-    try {
-      const periodParams = new URLSearchParams()
-      if (expensePeriod.from) periodParams.set('from', expensePeriod.from)
-      if (expensePeriod.to) periodParams.set('to', expensePeriod.to)
-      const expenseParams = new URLSearchParams(periodParams)
-      if (expenseCategoryFilter) expenseParams.set('category', expenseCategoryFilter)
-      const querySuffix = (params) => {
-        params.set('t', String(Date.now()))
-        return params.toString()
-      }
-
-      const responses = await Promise.all([
-        fetch(`${API}/suppliers?t=${Date.now()}`, { credentials: 'include', cache: 'no-store' }),
-        fetch(`${API}/supplies?t=${Date.now()}`, { credentials: 'include', cache: 'no-store' }),
-        fetch(`${API}/expenses?${querySuffix(expenseParams)}`, { credentials: 'include', cache: 'no-store' }),
-        fetch(`${API}/reports/summary?${querySuffix(new URLSearchParams(periodParams))}`, { credentials: 'include', cache: 'no-store' }),
-        fetch(`${API}/reports/analytics?${querySuffix(new URLSearchParams(periodParams))}`, { credentials: 'include', cache: 'no-store' }),
-      ])
-
-      if (responses.some((response) => response.status === 401)) {
-        setAuthenticated(false)
-        setAuthUser(null)
-        setError('Ta session a expiré. Reconnecte-toi.')
-        return
-      }
-
-      const failedIndex = responses.findIndex((response) => !response.ok)
-      const failedResponse = responses[failedIndex]
-      if (failedResponse) {
-        let message = 'Impossible de charger les données de gestion.'
-        if (failedResponse.headers.get('content-type')?.includes('application/json')) {
-          const body = await failedResponse.json()
-          if (body.error) message = body.error
-        } else if (failedResponse.status === 404) {
-          message = 'Une route de gestion est absente du serveur (404). Le backend doit être déployé à jour.'
-        }
-        throw new Error(message)
-      }
-
-      const [supplierData, supplyData, expenseData, reportData, analyticsData] = await Promise.all(
-        responses.map((response) => {
-          if (!response.headers.get('content-type')?.includes('application/json')) {
-            throw new Error(`Le serveur a renvoyé une réponse invalide pour les données de gestion (HTTP ${response.status}).`)
-          }
-          return response.json()
-        })
-      )
-      setSuppliers(supplierData)
-      setSupplies(supplyData)
-      setExpenses(expenseData)
-      setReportSummary(reportData)
-      setReportAnalytics(analyticsData)
-    } catch (err) {
-      setError(err.message || 'Impossible de charger les données de gestion.')
-    } finally {
-      setManagementLoading(false)
+    const periodParams = new URLSearchParams()
+    if (expensePeriod.from) periodParams.set('from', expensePeriod.from)
+    if (expensePeriod.to) periodParams.set('to', expensePeriod.to)
+    const expenseParams = new URLSearchParams(periodParams)
+    if (expenseCategoryFilter) expenseParams.set('category', expenseCategoryFilter)
+    const querySuffix = (params) => {
+      params.set('t', String(Date.now()))
+      return params.toString()
     }
+    const [suppliersRes, suppliesRes, expensesRes, reportRes, analyticsRes, cashAccountsRes, cashTransactionsRes, financialSummaryRes] = await Promise.all([
+      fetch(`${API}/suppliers?t=${Date.now()}`, { credentials: 'include', cache: 'no-store' }),
+      fetch(`${API}/supplies?t=${Date.now()}`, { credentials: 'include', cache: 'no-store' }),
+      fetch(`${API}/expenses?${querySuffix(expenseParams)}`, { credentials: 'include', cache: 'no-store' }),
+      fetch(`${API}/reports/summary?${querySuffix(new URLSearchParams(periodParams))}`, { credentials: 'include', cache: 'no-store' }),
+      fetch(`${API}/reports/analytics?${querySuffix(new URLSearchParams(periodParams))}`, { credentials: 'include', cache: 'no-store' }),
+      fetch(`${API}/cash/accounts?t=${Date.now()}`, { credentials: 'include', cache: 'no-store' }),
+      fetch(`${API}/cash/transactions?t=${Date.now()}`, { credentials: 'include', cache: 'no-store' }),
+      fetch(`${API}/financial/summary?t=${Date.now()}`, { credentials: 'include', cache: 'no-store' }),
+    ])
+
+    const responses = [suppliersRes, suppliesRes, expensesRes, reportRes, analyticsRes, cashAccountsRes, cashTransactionsRes, financialSummaryRes]
+    if (responses.some((r) => r.status === 401)) {
+      setAuthenticated(false)
+      setAuthUser(null)
+      return
+    }
+
+    if (responses.some((r) => !r.ok)) {
+      throw new Error('Impossible de charger les données de gestion.')
+    }
+
+    setSuppliers(await suppliersRes.json())
+    setSupplies(await suppliesRes.json())
+    setExpenses(await expensesRes.json())
+    setReportSummary(await reportRes.json())
+    setReportAnalytics(await analyticsRes.json())
+    setCashAccounts(await cashAccountsRes.json())
+    setCashTransactions(await cashTransactionsRes.json())
+    setFinancialSummary(await financialSummaryRes.json())
   }, [authenticated, expensePeriod.from, expensePeriod.to, expenseCategoryFilter])
 
   useEffect(() => {
     if (authenticated && tab === 'management') {
-      loadBusiness()
+      loadBusiness().catch((err) => setError(err.message))
     }
   }, [authenticated, tab, loadBusiness])
 
@@ -1102,6 +1091,8 @@ export default function App() {
 
     const r = await call('/orders', 'POST', {
       customer,
+      customer_phone: customerPhone,
+      due_at: customerDueAt,
       payment_method: paymentMethod,
       items,
     })
@@ -1111,6 +1102,8 @@ export default function App() {
         `Vente n°${r.data.id} créée pour ${r.data.customer} : ${money(r.data.total)}`
 
       setCustomer('')
+      setCustomerPhone('')
+      setCustomerDueAt('')
       setPaymentMethod('Espèces')
       setLines([{ product_id: '', quantity: 1 }])
 
@@ -2039,6 +2032,17 @@ export default function App() {
               value={customer}
               onChange={(e) => setCustomer(e.target.value)}
             />
+            <input
+              placeholder="Téléphone du client"
+              value={customerPhone}
+              onChange={(e) => setCustomerPhone(e.target.value)}
+            />
+            <input
+              type="date"
+              value={customerDueAt}
+              onChange={(e) => setCustomerDueAt(e.target.value)}
+              title="Échéance de paiement"
+            />
             <select value={paymentMethod} onChange={(e) => setPaymentMethod(e.target.value)}>
               <option>Espèces</option>
               <option>Carte bancaire</option>
@@ -2205,14 +2209,24 @@ export default function App() {
               <h2>Fournisseurs & comptabilité</h2>
               <p className="sub">Approvisionnements, dépenses et rentabilité de la boutique.</p>
             </div>
-            <button
-              type="button"
-              className="secondary"
-              onClick={loadBusiness}
-              disabled={managementLoading}
-            >
-              {managementLoading ? 'Chargement...' : 'Actualiser'}
+            <button type="button" className="secondary" onClick={loadBusiness}>
+              Actualiser
             </button>
+          </div>
+
+          <div className="metric-grid financial-grid">
+            <div className="metric blue">
+              <span>Trésorerie totale</span>
+              <strong>{money(financialSummary.cash_balance)}</strong>
+            </div>
+            <div className="metric orange">
+              <span>Créances clients</span>
+              <strong>{money(financialSummary.receivable)}</strong>
+            </div>
+            <div className="metric purple">
+              <span>Dettes fournisseurs</span>
+              <strong>{money(financialSummary.debt)}</strong>
+            </div>
           </div>
 
           <div className="metric-grid financial-grid">
@@ -2307,6 +2321,29 @@ export default function App() {
 
           <div className="dashboard-columns management-columns">
             <div className="panel">
+              <h3>Comptes de trésorerie</h3>
+              {cashAccounts.map((account) => (
+                <div className="alert-row" key={account.id}>
+                  <div>
+                    <strong>{account.name}</strong>
+                    <small>{account.kind}</small>
+                  </div>
+                  <b>{money(account.balance)}</b>
+                </div>
+              ))}
+              {!cashAccounts.length && <p className="empty">Aucun compte de trésorerie.</p>}
+              <h3>Derniers mouvements</h3>
+              {cashTransactions.slice(0, 10).map((transaction) => (
+                <div className="alert-row" key={transaction.id}>
+                  <div>
+                    <strong>{transaction.category}</strong>
+                    <small>{transaction.account_name}</small>
+                  </div>
+                  <b>{transaction.direction === 'IN' ? '+' : '-'} {money(transaction.amount)}</b>
+                </div>
+              ))}
+            </div>
+            <div className="panel">
               <h3>Fournisseurs</h3>
               <form className="stacked-form" onSubmit={saveSupplier}>
                 <input
@@ -2363,6 +2400,12 @@ export default function App() {
                   placeholder="Référence"
                   value={supplyDraft.reference}
                   onChange={(e) => setSupplyDraft({ ...supplyDraft, reference: e.target.value })}
+                />
+                <input
+                  type="date"
+                  value={supplyDraft.due_at}
+                  onChange={(e) => setSupplyDraft({ ...supplyDraft, due_at: e.target.value })}
+                  title="Échéance fournisseur"
                 />
                 {supplyDraft.items.map((item, index) => (
                   <div className="line" key={index}>
@@ -2430,9 +2473,13 @@ export default function App() {
                 <div className="alert-row" key={supply.id}>
                   <div>
                     <strong>{supply.supplier_name || 'Fournisseur non spécifié'}</strong>
-                    <small>{supply.reference || formatDate(supply.created_at)}</small>
+                    <small>
+                      {supply.reference || formatDate(supply.created_at)}
+                      {supply.due_at ? ` · Échéance ${formatDate(supply.due_at)}` : ''}
+                      {` · Réglé ${money(supply.amount_paid || 0)}`}
+                    </small>
                   </div>
-                  <b>{money(supply.total_amount)}</b>
+                  <b>{money(Math.max(0, Number(supply.total_amount) - Number(supply.amount_paid || 0)))}</b>
                 </div>
               ))}
             </div>

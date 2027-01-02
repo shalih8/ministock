@@ -179,6 +179,99 @@ async function initDb() {
       INDEX idx_expenses_merchant_date (merchant_id, incurred_at)
     ) ENGINE=InnoDB;
   `);
+
+  await pool.query(`
+    CREATE TABLE IF NOT EXISTS cash_accounts (
+      id INT AUTO_INCREMENT PRIMARY KEY,
+      merchant_id INT NOT NULL,
+      name VARCHAR(120) NOT NULL,
+      kind ENUM('cash','wave','orange_money','bank','other') NOT NULL DEFAULT 'cash',
+      opening_balance DECIMAL(12,2) NOT NULL DEFAULT 0,
+      active BOOLEAN NOT NULL DEFAULT TRUE,
+      created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+      UNIQUE KEY uq_cash_accounts_merchant_name (merchant_id, name),
+      UNIQUE KEY uq_cash_accounts_id_merchant (id, merchant_id),
+      INDEX idx_cash_accounts_merchant (merchant_id),
+      CONSTRAINT fk_cash_accounts_merchant
+        FOREIGN KEY (merchant_id) REFERENCES merchants(id) ON DELETE CASCADE
+    ) ENGINE=InnoDB;
+  `);
+
+  await pool.query(`
+    CREATE TABLE IF NOT EXISTS cash_transactions (
+      id INT AUTO_INCREMENT PRIMARY KEY,
+      merchant_id INT NOT NULL,
+      account_id INT NOT NULL,
+      direction ENUM('IN','OUT') NOT NULL,
+      category VARCHAR(120) NOT NULL,
+      amount DECIMAL(12,2) NOT NULL,
+      description VARCHAR(255) NULL,
+      occurred_at DATETIME NOT NULL,
+      source_type VARCHAR(40) NULL,
+      source_id INT NULL,
+      reversal_of_id INT NULL,
+      created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+      UNIQUE KEY uq_cash_transactions_reversal (reversal_of_id),
+      INDEX idx_cash_transactions_account_date (merchant_id, account_id, occurred_at),
+      INDEX idx_cash_transactions_source (merchant_id, source_type, source_id),
+      CONSTRAINT fk_cash_transactions_account
+        FOREIGN KEY (account_id, merchant_id)
+        REFERENCES cash_accounts(id, merchant_id),
+      CONSTRAINT fk_cash_transactions_reversal
+        FOREIGN KEY (reversal_of_id) REFERENCES cash_transactions(id)
+    ) ENGINE=InnoDB;
+  `);
+
+  await pool.query(`
+    CREATE TABLE IF NOT EXISTS cash_transfers (
+      id INT AUTO_INCREMENT PRIMARY KEY,
+      merchant_id INT NOT NULL,
+      source_account_id INT NOT NULL,
+      destination_account_id INT NOT NULL,
+      amount DECIMAL(12,2) NOT NULL,
+      note VARCHAR(255) NULL,
+      transferred_at DATETIME NOT NULL,
+      reversed_at DATETIME NULL,
+      created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+      INDEX idx_cash_transfers_merchant_date (merchant_id, transferred_at),
+      CONSTRAINT fk_cash_transfers_merchant
+        FOREIGN KEY (merchant_id) REFERENCES merchants(id) ON DELETE CASCADE,
+      CONSTRAINT fk_cash_transfers_source
+        FOREIGN KEY (source_account_id, merchant_id)
+        REFERENCES cash_accounts(id, merchant_id),
+      CONSTRAINT fk_cash_transfers_destination
+        FOREIGN KEY (destination_account_id, merchant_id)
+        REFERENCES cash_accounts(id, merchant_id)
+    ) ENGINE=InnoDB;
+  `);
+
+  await pool.query(`
+    CREATE TABLE IF NOT EXISTS supplier_payments (
+      id INT AUTO_INCREMENT PRIMARY KEY,
+      merchant_id INT NOT NULL,
+      supply_id INT NOT NULL,
+      account_id INT NOT NULL,
+      cash_transaction_id INT NULL,
+      amount DECIMAL(12,2) NOT NULL,
+      payment_method VARCHAR(80) NOT NULL DEFAULT 'Non précisé',
+      note VARCHAR(255) NULL,
+      paid_at DATETIME NOT NULL,
+      reversed_at DATETIME NULL,
+      created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+      UNIQUE KEY uq_supplier_payments_cash_transaction (cash_transaction_id),
+      INDEX idx_supplier_payments_supply (merchant_id, supply_id, paid_at),
+      CONSTRAINT fk_supplier_payments_merchant
+        FOREIGN KEY (merchant_id) REFERENCES merchants(id) ON DELETE CASCADE,
+      CONSTRAINT fk_supplier_payments_supply
+        FOREIGN KEY (supply_id) REFERENCES supplies(id),
+      CONSTRAINT fk_supplier_payments_account
+        FOREIGN KEY (account_id, merchant_id)
+        REFERENCES cash_accounts(id, merchant_id),
+      CONSTRAINT fk_supplier_payments_transaction
+        FOREIGN KEY (cash_transaction_id) REFERENCES cash_transactions(id)
+    ) ENGINE=InnoDB;
+  `);
+
   await pool.query(
     `UPDATE expenses
      SET category = 'Autres'
@@ -190,6 +283,11 @@ async function initDb() {
 
   await pool.query(
     `INSERT IGNORE INTO merchants (id, name) VALUES (1, 'Boutique principale')`
+  );
+  await pool.query(
+    `INSERT IGNORE INTO cash_accounts (merchant_id, name, kind)
+     SELECT id, 'Caisse', 'cash'
+     FROM merchants`
   );
 
   const addColumn = async (table, column, definition) => {
@@ -204,6 +302,13 @@ async function initDb() {
 
   await addColumn('products', 'merchant_id', 'INT NULL');
   await addColumn('products', 'deleted_at', 'TIMESTAMP NULL DEFAULT NULL');
+  await addColumn('order_payments', 'cash_account_id', 'INT NULL');
+  await addColumn('order_payments', 'reversed_at', 'DATETIME NULL');
+  await addColumn('orders', 'due_at', 'DATE NULL');
+  await addColumn('orders', 'customer_phone', 'VARCHAR(80) NULL');
+  await addColumn('supplies', 'due_at', 'DATE NULL');
+  await addColumn('expenses', 'cash_account_id', 'INT NULL');
+  await addColumn('expenses', 'deleted_at', 'TIMESTAMP NULL DEFAULT NULL');
   await pool.query('UPDATE products SET merchant_id = 1 WHERE merchant_id IS NULL');
   await pool.query('ALTER TABLE products MODIFY merchant_id INT NOT NULL');
 
@@ -271,6 +376,8 @@ async function initDb() {
   await addIndex('orders', 'idx_orders_merchant', '(merchant_id)');
   await addIndex('order_items', 'idx_items_merchant', '(merchant_id)');
   await addIndex('stock_movements', 'idx_movements_product', '(product_id)');
+  await addIndex('order_payments', 'idx_order_payments_cash_account', '(cash_account_id, merchant_id)');
+  await addIndex('expenses', 'idx_expenses_cash_account', '(cash_account_id, merchant_id)');
 
   const addForeignKey = async (table, name, definition) => {
     try {
@@ -356,6 +463,16 @@ async function initDb() {
     'expenses',
     'fk_expenses_merchant',
     'FOREIGN KEY (merchant_id) REFERENCES merchants(id) ON DELETE CASCADE'
+  );
+  await addForeignKey(
+    'order_payments',
+    'fk_payments_cash_account',
+    'FOREIGN KEY (cash_account_id, merchant_id) REFERENCES cash_accounts(id, merchant_id) ON DELETE RESTRICT'
+  );
+  await addForeignKey(
+    'expenses',
+    'fk_expenses_cash_account',
+    'FOREIGN KEY (cash_account_id, merchant_id) REFERENCES cash_accounts(id, merchant_id) ON DELETE RESTRICT'
   );
 
   const [skuIndexes] = await pool.query(

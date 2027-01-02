@@ -353,6 +353,11 @@ app.post('/api/auth/register', async (req, res) => {
     );
 
     const merchantId = merchantResult.insertId;
+    await connection.query(
+      `INSERT INTO cash_accounts (merchant_id, name, kind)
+       VALUES (?, 'Caisse', 'cash')`,
+      [merchantId]
+    );
 
     const verificationToken = crypto.randomBytes(32).toString('hex');
     const verificationTokenHashValue =
@@ -1130,15 +1135,19 @@ const getOrder = async (id, merchantId) => {
   );
 
   order.payments = await rows(
-    `SELECT id, amount, payment_method, note, created_at
-     FROM order_payments
-     WHERE order_id = ?
-       AND merchant_id = ?
-     ORDER BY created_at DESC, id DESC`,
+    `SELECT op.id, op.amount, op.payment_method, op.note, op.created_at,
+            op.cash_account_id, ca.name AS cash_account_name, op.reversed_at
+     FROM order_payments op
+     LEFT JOIN cash_accounts ca
+       ON ca.id = op.cash_account_id
+      AND ca.merchant_id = op.merchant_id
+     WHERE op.order_id = ?
+       AND op.merchant_id = ?
+     ORDER BY op.created_at DESC, op.id DESC`,
     [id, merchantId]
   );
   order.amount_paid = order.payments.reduce(
-    (sum, payment) => sum + Number(payment.amount),
+    (sum, payment) => sum + (payment.reversed_at ? 0 : Number(payment.amount)),
     0
   );
   order.remaining = Math.max(
@@ -1151,6 +1160,125 @@ const getOrder = async (id, merchantId) => {
 
 const isPositiveInteger = (value) =>
   Number.isInteger(Number(value)) && Number(value) > 0;
+
+const MAX_CURRENCY_AMOUNT = 9999999999.99;
+
+const isPositiveMoney = (value) =>
+  Number.isFinite(Number(value)) &&
+  Number(value) > 0 &&
+  Number(value) <= MAX_CURRENCY_AMOUNT &&
+  /^\d+(?:\.\d{1,2})?$/.test(String(value).trim());
+
+const isNonNegativeMoney = (value) =>
+  Number.isFinite(Number(value)) &&
+  Number(value) >= 0 &&
+  Number(value) <= MAX_CURRENCY_AMOUNT &&
+  /^\d+(?:\.\d{1,2})?$/.test(String(value).trim());
+
+const getCashAccountId = async (
+  connection,
+  merchantId,
+  requestedId,
+  useDefault = true
+) => {
+  let sql = `SELECT id
+             FROM cash_accounts
+             WHERE merchant_id = ?
+               AND active = TRUE`;
+  const params = [merchantId];
+
+  if (requestedId !== undefined && requestedId !== null && requestedId !== '') {
+    if (!isPositiveInteger(requestedId)) return null;
+    sql += ' AND id = ?';
+    params.push(Number(requestedId));
+  } else if (!useDefault) {
+    return null;
+  } else {
+    sql += " ORDER BY (name = 'Caisse') DESC, id ASC LIMIT 1";
+  }
+
+  const [accounts] = await connection.query(sql, params);
+  return accounts[0]?.id || null;
+};
+
+const recordCashTransaction = async (
+  connection,
+  {
+    merchantId,
+    accountId,
+    direction,
+    category,
+    amount,
+    description = null,
+    occurredAt = new Date().toISOString().slice(0, 19).replace('T', ' '),
+    sourceType = null,
+    sourceId = null,
+    reversalOfId = null,
+  }
+) => {
+  const [result] = await connection.query(
+    `INSERT INTO cash_transactions
+      (merchant_id, account_id, direction, category, amount, description,
+       occurred_at, source_type, source_id, reversal_of_id)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    [
+      merchantId,
+      accountId,
+      direction,
+      category,
+      amount,
+      description,
+      occurredAt,
+      sourceType,
+      sourceId,
+      reversalOfId,
+    ]
+  );
+  return result.insertId;
+};
+
+const reverseCashTransaction = async (
+  connection,
+  merchantId,
+  transactionId,
+  description
+) => {
+  const [transactions] = await connection.query(
+    `SELECT id, account_id, direction, amount
+     FROM cash_transactions
+     WHERE id = ? AND merchant_id = ?
+     FOR UPDATE`,
+    [transactionId, merchantId]
+  );
+  const transaction = transactions[0];
+  if (!transaction) {
+    const error = new Error('Mouvement de trésorerie introuvable.');
+    error.status = 404;
+    throw error;
+  }
+
+  const [reversals] = await connection.query(
+    'SELECT id FROM cash_transactions WHERE reversal_of_id = ? LIMIT 1',
+    [transaction.id]
+  );
+  if (reversals.length) {
+    const error = new Error('Ce mouvement a déjà été annulé.');
+    error.status = 409;
+    throw error;
+  }
+
+  return recordCashTransaction(connection, {
+    merchantId,
+    accountId: transaction.account_id,
+    direction: transaction.direction === 'IN' ? 'OUT' : 'IN',
+    category: 'Annulation',
+    amount: Number(transaction.amount),
+    description: String(description || `Annulation du mouvement n°${transaction.id}`).slice(0, 255),
+    sourceType: 'reversal',
+    sourceId: transaction.id,
+    reversalOfId: transaction.id,
+  });
+};
 
 const logUnexpectedError = (context, error) =>
   console.error(`${context}:`, error.message);
@@ -1908,8 +2036,12 @@ app.post('/api/orders', async (req, res) => {
   const {
     customer,
     payment_method = 'Non précisé',
-    items
+    items,
+    due_at,
+    customer_phone,
   } = req.body;
+  const dueAt = due_at ? String(due_at).trim() : null;
+  const customerPhone = customer_phone ? String(customer_phone).trim() : null;
 
   if (!customer || !String(customer).trim()) {
     return res.status(400).json({
@@ -1935,6 +2067,9 @@ app.post('/api/orders', async (req, res) => {
     return res.status(400).json({
       error: 'La commande doit contenir au moins un produit'
     });
+  }
+  if (dueAt && !/^\d{4}-\d{2}-\d{2}$/.test(dueAt)) {
+    return res.status(400).json({ error: 'Date d’échéance invalide.' });
   }
 
   const wanted = new Map();
@@ -1967,9 +2102,9 @@ app.post('/api/orders', async (req, res) => {
 
     const [created] = await connection.query(
       `INSERT INTO orders
-        (merchant_id, customer, payment_method)
-       VALUES (?, ?, ?)`,
-      [merchantId, String(customer).trim(), payment_method]
+        (merchant_id, customer, payment_method, due_at, customer_phone)
+       VALUES (?, ?, ?, ?, ?)`,
+      [merchantId, String(customer).trim(), payment_method, dueAt, customerPhone]
     );
 
     const orderId = created.insertId;
@@ -2314,6 +2449,114 @@ app.patch('/api/orders/:id/status', async (req, res) => {
 });
 
 // ==========================================
+// TRÉSORERIE ET SYNTHÈSE FINANCIÈRE
+// ==========================================
+
+app.get('/api/cash/accounts', async (req, res) => {
+  try {
+    const accounts = await rows(
+      `SELECT ca.id, ca.name, ca.kind, ca.opening_balance, ca.active,
+              COALESCE(ca.opening_balance, 0)
+              + COALESCE(SUM(CASE WHEN ct.direction = 'IN' AND ct.reversal_of_id IS NULL THEN ct.amount ELSE 0 END), 0)
+              - COALESCE(SUM(CASE WHEN ct.direction = 'OUT' AND ct.reversal_of_id IS NULL THEN ct.amount ELSE 0 END), 0)
+              AS balance
+       FROM cash_accounts ca
+       LEFT JOIN cash_transactions ct
+         ON ct.account_id = ca.id
+        AND ct.merchant_id = ca.merchant_id
+       WHERE ca.merchant_id = ?
+       GROUP BY ca.id
+       ORDER BY ca.active DESC, ca.name ASC`,
+      [req.user.merchant_id]
+    );
+    res.json(accounts);
+  } catch (error) {
+    logUnexpectedError('Erreur liste trésorerie', error);
+    res.status(500).json({ error: 'Impossible de charger la trésorerie.' });
+  }
+});
+
+app.get('/api/cash/transactions', async (req, res) => {
+  try {
+    const transactions = await rows(
+      `SELECT ct.id, ct.direction, ct.category, ct.amount, ct.description,
+              ct.occurred_at, ca.name AS account_name
+       FROM cash_transactions ct
+       JOIN cash_accounts ca
+         ON ca.id = ct.account_id
+        AND ca.merchant_id = ct.merchant_id
+       WHERE ct.merchant_id = ?
+       ORDER BY ct.occurred_at DESC, ct.id DESC
+       LIMIT 300`,
+      [req.user.merchant_id]
+    );
+    res.json(transactions);
+  } catch (error) {
+    logUnexpectedError('Erreur mouvements trésorerie', error);
+    res.status(500).json({ error: 'Impossible de charger les mouvements.' });
+  }
+});
+
+app.get('/api/financial/summary', async (req, res) => {
+  try {
+    const [receivableRows, debtRows, cashRows] = await Promise.all([
+      rows(
+        `SELECT COALESCE(SUM(g.remaining), 0) AS receivable
+         FROM (
+           SELECT GREATEST(
+             COALESCE(SUM(oi.quantity * oi.unit_price), 0)
+             - COALESCE((SELECT SUM(op.amount) FROM order_payments op
+                         WHERE op.order_id = o.id
+                           AND op.merchant_id = o.merchant_id
+                           AND op.reversed_at IS NULL), 0),
+             0
+           ) AS remaining
+           FROM orders o
+           LEFT JOIN order_items oi
+             ON oi.order_id = o.id
+            AND oi.merchant_id = o.merchant_id
+           WHERE o.merchant_id = ?
+             AND o.status <> 'cancelled'
+           GROUP BY o.id
+         ) g`,
+        [req.user.merchant_id]
+      ),
+      rows(
+        `SELECT COALESCE(SUM(GREATEST(
+                  s.total_amount - COALESCE(
+                    (SELECT SUM(sp.amount) FROM supplier_payments sp
+                     WHERE sp.supply_id = s.id
+                       AND sp.merchant_id = s.merchant_id
+                       AND sp.reversed_at IS NULL), 0), 0)), 0) AS debt
+         FROM supplies s
+         WHERE s.merchant_id = ?`,
+        [req.user.merchant_id]
+      ),
+      rows(
+        `SELECT COALESCE(SUM(ca.opening_balance), 0)
+          + COALESCE(SUM((SELECT SUM(
+              CASE WHEN ct.direction = 'IN' THEN ct.amount ELSE -ct.amount END)
+              FROM cash_transactions ct
+              WHERE ct.account_id = ca.id
+                AND ct.merchant_id = ca.merchant_id
+                AND ct.reversal_of_id IS NULL)), 0) AS cash_balance
+         FROM cash_accounts ca
+         WHERE ca.merchant_id = ? AND ca.active = TRUE`,
+        [req.user.merchant_id]
+      ),
+    ]);
+    res.json({
+      receivable: Number(receivableRows[0]?.receivable || 0),
+      debt: Number(debtRows[0]?.debt || 0),
+      cash_balance: Number(cashRows[0]?.cash_balance || 0),
+    });
+  } catch (error) {
+    logUnexpectedError('Erreur synthèse financière', error);
+    res.status(500).json({ error: 'Impossible de charger la situation financière.' });
+  }
+});
+
+// ==========================================
 // FOURNISSEURS
 // ==========================================
 
@@ -2407,8 +2650,13 @@ app.delete('/api/suppliers/:id', async (req, res) => {
 app.get('/api/supplies', async (req, res) => {
   try {
     const supplies = await rows(
-      `SELECT s.id, s.reference, s.total_amount, s.note, s.created_at,
-              sp.name AS supplier_name
+      `SELECT s.id, s.reference, s.total_amount, s.note, s.created_at, s.due_at,
+              sp.name AS supplier_name,
+              COALESCE((SELECT SUM(spay.amount)
+                        FROM supplier_payments spay
+                        WHERE spay.supply_id = s.id
+                          AND spay.merchant_id = s.merchant_id
+                          AND spay.reversed_at IS NULL), 0) AS amount_paid
        FROM supplies s
        LEFT JOIN suppliers sp ON sp.id = s.supplier_id
        WHERE s.merchant_id = ?
@@ -2426,10 +2674,14 @@ app.post('/api/supplies', async (req, res) => {
   const supplierId = req.body.supplier_id ? Number(req.body.supplier_id) : null;
   const reference = String(req.body.reference || '').trim();
   const note = String(req.body.note || '').trim();
+  const dueAt = String(req.body.due_at || '').trim();
   const items = Array.isArray(req.body.items) ? req.body.items : [];
 
   if (supplierId !== null && !isPositiveInteger(supplierId)) {
     return res.status(400).json({ error: 'Fournisseur invalide.' });
+  }
+  if (dueAt && !/^\d{4}-\d{2}-\d{2}$/.test(dueAt)) {
+    return res.status(400).json({ error: 'Date d’échéance invalide.' });
   }
   if (!items.length) {
     return res.status(400).json({ error: 'Ajoute au moins un produit.' });
@@ -2486,9 +2738,9 @@ app.post('/api/supplies', async (req, res) => {
 
     const [supply] = await connection.query(
       `INSERT INTO supplies
-        (merchant_id, supplier_id, reference, total_amount, note)
-       VALUES (?, ?, ?, ?, ?)`,
-      [req.user.merchant_id, supplierId, reference || null, total, note || null]
+        (merchant_id, supplier_id, reference, total_amount, note, due_at)
+       VALUES (?, ?, ?, ?, ?, ?)`,
+      [req.user.merchant_id, supplierId, reference || null, total, note || null, dueAt || null]
     );
 
     for (const item of normalized) {
