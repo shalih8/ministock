@@ -122,6 +122,10 @@ export default function App() {
   // NAVIGATION ET DONNÉES
   const [tab, setTab] = useState('dashboard')
   const [sidebarOpen, setSidebarOpen] = useState(() => window.innerWidth > 900)
+  const [theme, setTheme] = useState(() => localStorage.getItem('ministock-theme') || 'light')
+  const [globalSearch, setGlobalSearch] = useState('')
+  const [profileMenuOpen, setProfileMenuOpen] = useState(false)
+  const [dashboardPeriod, setDashboardPeriod] = useState('today')
   const [products, setProducts] = useState([])
   const [trashedProducts, setTrashedProducts] = useState([])
   const [orders, setOrders] = useState([])
@@ -206,6 +210,10 @@ export default function App() {
 
   const isAdmin = authUser?.role === 'admin'
   const isOwner = ['merchant', 'admin'].includes(authUser?.role)
+
+  useEffect(() => {
+    localStorage.setItem('ministock-theme', theme)
+  }, [theme])
 
   // VÉRIFICATION DE LA SESSION
   useEffect(() => {
@@ -1701,7 +1709,7 @@ export default function App() {
     .toUpperCase()
 
   return (
-    <div className="app-shell">
+    <div className={`app-shell theme-${theme}`}>
       <aside className={sidebarOpen ? 'sidebar open' : 'sidebar'}>
         <div className="sidebar-heading">
           <a
@@ -1758,15 +1766,32 @@ export default function App() {
 
           <div className="sidebar-profile">
             <p className="sidebar-label">MON PROFIL</p>
-            <div className="profile-identity">
-              <span className="profile-avatar">{profileInitials || 'M'}</span>
-              <span className="profile-copy">
-                <strong>{authUser?.name}</strong>
-                <small>{authUser?.merchant_name}</small>
-                <small className="profile-role">
-                  {isAdmin ? 'Administrateur' : 'Commerçant'}
-                </small>
-              </span>
+            <div className="profile-menu">
+              <button
+                type="button"
+                className="profile-identity profile-trigger"
+                aria-expanded={profileMenuOpen}
+                onClick={() => setProfileMenuOpen((open) => !open)}
+              >
+                <span className="profile-avatar">{profileInitials || 'M'}</span>
+                <span className="profile-copy">
+                  <strong>{authUser?.name}</strong>
+                  <small>{authUser?.merchant_name}</small>
+                  <small className="profile-role">
+                    {isAdmin ? 'Administrateur' : 'Commerçant'}
+                  </small>
+                </span>
+                <span className="profile-chevron">⌄</span>
+              </button>
+              {profileMenuOpen && (
+                <div className="profile-dropdown">
+                  <button type="button" onClick={() => setProfileMenuOpen(false)}>Mon profil</button>
+                  <button type="button" onClick={() => setProfileMenuOpen(false)}>Ma boutique</button>
+                  <button type="button" onClick={handleChangePassword}>Sécurité et accès</button>
+                  <button type="button" onClick={() => setProfileMenuOpen(false)}>Préférences</button>
+                  <button type="button" className="profile-dropdown-danger" onClick={handleLogout}>Déconnexion</button>
+                </div>
+              )}
             </div>
             <button
               type="button"
@@ -1794,24 +1819,67 @@ export default function App() {
 
       <main className="app-content">
         <header className="topbar">
-          <div>
+          <div className="topbar-title">
             <p className="eyebrow">CENTRE DE PILOTAGE</p>
-            <h1>Votre activité</h1>
-            <p className="sub">
-              Gérez vos stocks, ventes et finances depuis un seul endroit.
-            </p>
+            <h1>
+              {tab === 'dashboard' ? 'Votre activité'
+                : tab === 'products' ? 'Produits et stocks'
+                : tab === 'orders' ? 'Ventes et commandes'
+                : tab === 'management' ? 'Gestion financière'
+                : tab === 'employees' ? 'Employés'
+                : tab === 'admin' ? 'Administration'
+                : tab === 'trash' ? 'Corbeille'
+                : 'MiniStock'}
+            </h1>
           </div>
 
-          <button
-            className="primary top-action"
-            onClick={() => {
-              setTab('products')
-              setEditingId(null)
-              setForm(emptyForm)
-            }}
-          >
-            + Nouveau produit
-          </button>
+          <div className="topbar-tools">
+            <label className="global-search">
+              <svg viewBox="0 0 24 24" aria-hidden="true">
+                <circle cx="11" cy="11" r="7" />
+                <path d="m20 20-4-4" />
+              </svg>
+              <input
+                value={globalSearch}
+                onChange={(event) => setGlobalSearch(event.target.value)}
+                onKeyDown={(event) => {
+                  if (event.key === 'Enter' && globalSearch.trim()) {
+                    setTab('products')
+                    setSearch(globalSearch.trim())
+                  }
+                }}
+                placeholder="Rechercher..."
+                aria-label="Recherche globale"
+              />
+            </label>
+            <button
+              type="button"
+              className="icon-button"
+              aria-label={theme === 'light' ? 'Activer le thème sombre' : 'Activer le thème clair'}
+              onClick={() => setTheme((current) => current === 'light' ? 'dark' : 'light')}
+            >
+              {theme === 'light' ? '☾' : '☀'}
+            </button>
+            <button type="button" className="icon-button notification-button" aria-label="Notifications">
+              <svg viewBox="0 0 24 24" aria-hidden="true">
+                <path d="M18 8a6 6 0 0 0-12 0c0 7-3 7-3 9h18c0-2-3-2-3-9" />
+                <path d="M13.73 21a2 2 0 0 1-3.46 0" />
+              </svg>
+              {(adminNotifications.pending_count > 0 || approvalRequests.filter((request) => request.status === 'pending').length > 0) && (
+                <span className="notification-dot" />
+              )}
+            </button>
+            <button
+              className="primary top-action"
+              onClick={() => {
+                setTab('products')
+                setEditingId(null)
+                setForm(emptyForm)
+              }}
+            >
+              + Nouveau produit
+            </button>
+          </div>
         </header>
 
       {error && <p className="error">{error}</p>}
@@ -1954,14 +2022,26 @@ export default function App() {
               <p className="eyebrow">APERÇU</p>
               <h2>Bonjour, voici votre activité</h2>
             </div>
-            <button
-              type="button"
-              className="secondary"
-              disabled={refreshing}
-              onClick={loadAll}
-            >
-              {refreshing ? 'Actualisation...' : 'Actualiser'}
-            </button>
+            <div className="dashboard-period">
+              {[['today', 'Aujourd’hui'], ['7days', '7 jours'], ['month', 'Mois']].map(([key, label]) => (
+                <button
+                  type="button"
+                  key={key}
+                  className={dashboardPeriod === key ? 'active' : ''}
+                  onClick={() => setDashboardPeriod(key)}
+                >
+                  {label}
+                </button>
+              ))}
+              <button
+                type="button"
+                className="secondary"
+                disabled={refreshing}
+                onClick={loadAll}
+              >
+                {refreshing ? 'Actualisation...' : 'Actualiser'}
+              </button>
+            </div>
           </div>
 
           <div className="metric-grid">
