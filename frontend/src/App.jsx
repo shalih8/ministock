@@ -41,6 +41,18 @@ const emptyForm = {
 const money = (value) =>
   `${Number(value || 0).toLocaleString('fr-FR')} F`
 
+const navigationIcons = {
+  dashboard: 'M3 3h8v8H3z M13 3h8v5h-8z M13 10h8v11h-8z M3 13h8v8H3z',
+  products: 'M21 8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73l7 4a2 2 0 0 0 2 0l7-4A2 2 0 0 0 21 16z M3.3 7 12 12l8.7-5 M12 22V12',
+  orders: 'M8 6h13 M8 12h13 M8 18h13 M3 6h.01 M3 12h.01 M3 18h.01',
+  management: 'M12 2v20 M17 5H9.5a3.5 3.5 0 0 0 0 7h5a3.5 3.5 0 0 1 0 7H6',
+  trash: 'M3 6h18 M8 6V4h8v2 M19 6l-1 14H6L5 6 M10 11v5 M14 11v5',
+  admin: 'M12 22s8-4 8-11V5l-8-3-8 3v6c0 7 8 11 8 11z M9 12l2 2 4-4',
+  password: 'M12 15v2 M7 10V7a5 5 0 0 1 10 0v3 M5 10h14v11H5z',
+  logout: 'M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4 M16 17l5-5-5-5 M21 12H9',
+  menu: 'M4 6h16 M4 12h16 M4 18h16',
+}
+
 const formatDate = (value) => {
   if (!value) return '—'
   const date = new Date(String(value).replace(' ', 'T'))
@@ -89,6 +101,7 @@ export default function App() {
 
   // NAVIGATION ET DONNÉES
   const [tab, setTab] = useState('dashboard')
+  const [sidebarOpen, setSidebarOpen] = useState(() => window.innerWidth > 900)
   const [products, setProducts] = useState([])
   const [trashedProducts, setTrashedProducts] = useState([])
   const [orders, setOrders] = useState([])
@@ -1530,26 +1543,126 @@ export default function App() {
   }
 
   // APPLICATION PRINCIPALE
+  const navigationItems = [
+    ['dashboard', 'Dashboard', 'dashboard'],
+    ['products', 'Produits', 'products'],
+    ['orders', 'Ventes & commandes', 'orders'],
+    ['management', 'Gestion financière', 'management'],
+    ['trash', 'Corbeille', 'trash', trashedProducts.length],
+    ...(isAdmin
+      ? [['admin', 'Administration', 'admin', adminNotifications.pending_count]]
+      : []),
+  ]
+  const profileInitials = authUser?.name
+    ?.trim()
+    .split(/\s+/)
+    .map((part) => part[0])
+    .join('')
+    .slice(0, 2)
+    .toUpperCase()
+
   return (
-    <div className="app">
-      <header className="topbar">
-        <div>
-          <p className="eyebrow">CENTRE DE PILOTAGE</p>
-          <h1>ministock</h1>
-          <p className="sub">Votre activité, en un coup d’œil.</p>
-          {authUser && (
-            <p className="sub">
-              Boutique : {authUser.merchant_name} · {authUser.name}
-            </p>
-          )}
+    <div className="app-shell">
+      <aside className={sidebarOpen ? 'sidebar open' : 'sidebar'}>
+        <div className="sidebar-heading">
+          <a
+            className="brand"
+            href="#dashboard"
+            onClick={(event) => {
+              event.preventDefault()
+              setTab('dashboard')
+              setConfirmId(null)
+            }}
+          >
+            <span className="brand-mark">M</span>
+            <span>
+              <strong>MiniStock</strong>
+              <small>Gestion commerciale</small>
+            </span>
+          </a>
+          <button
+            type="button"
+            className="sidebar-toggle"
+            aria-label={sidebarOpen ? 'Réduire le menu' : 'Ouvrir le menu'}
+            aria-expanded={sidebarOpen}
+            onClick={() => setSidebarOpen((open) => !open)}
+          >
+            <svg viewBox="0 0 24 24" aria-hidden="true">
+              <path d={navigationIcons.menu} />
+            </svg>
+          </button>
         </div>
 
-        <div style={{
-          display: 'flex',
-          alignItems: 'center',
-          gap: '10px',
-          flexWrap: 'wrap',
-        }}>
+        <div className="sidebar-content">
+          <p className="sidebar-label">ESPACE DE TRAVAIL</p>
+          <nav className="sidebar-nav" aria-label="Navigation principale">
+            {navigationItems.map(([key, label, icon, count]) => (
+              <button
+                key={key}
+                type="button"
+                className={tab === key ? 'sidebar-link active' : 'sidebar-link'}
+                aria-current={tab === key ? 'page' : undefined}
+                onClick={() => {
+                  setTab(key)
+                  setConfirmId(null)
+                  setSidebarOpen(false)
+                }}
+              >
+                <svg viewBox="0 0 24 24" aria-hidden="true">
+                  <path d={navigationIcons[icon]} />
+                </svg>
+                <span>{label}</span>
+                {count > 0 && <span className="sidebar-badge">{count}</span>}
+              </button>
+            ))}
+          </nav>
+
+          <div className="sidebar-profile">
+            <p className="sidebar-label">MON PROFIL</p>
+            <div className="profile-identity">
+              <span className="profile-avatar">{profileInitials || 'M'}</span>
+              <span className="profile-copy">
+                <strong>{authUser?.name}</strong>
+                <small>{authUser?.merchant_name}</small>
+                <small className="profile-role">
+                  {isAdmin ? 'Administrateur' : 'Commerçant'}
+                </small>
+              </span>
+            </div>
+            <button
+              type="button"
+              className="profile-action"
+              onClick={handleChangePassword}
+            >
+              <svg viewBox="0 0 24 24" aria-hidden="true">
+                <path d={navigationIcons.password} />
+              </svg>
+              Modifier le mot de passe
+            </button>
+            <button
+              type="button"
+              className="profile-action logout-action"
+              onClick={handleLogout}
+            >
+              <svg viewBox="0 0 24 24" aria-hidden="true">
+                <path d={navigationIcons.logout} />
+              </svg>
+              Déconnexion
+            </button>
+          </div>
+        </div>
+      </aside>
+
+      <main className="app-content">
+        <header className="topbar">
+          <div>
+            <p className="eyebrow">CENTRE DE PILOTAGE</p>
+            <h1>Votre activité</h1>
+            <p className="sub">
+              Gérez vos stocks, ventes et finances depuis un seul endroit.
+            </p>
+          </div>
+
           <button
             className="primary top-action"
             onClick={() => {
@@ -1560,46 +1673,7 @@ export default function App() {
           >
             + Nouveau produit
           </button>
-
-          <button
-            type="button"
-            className="secondary"
-            onClick={handleChangePassword}
-          >
-            Modifier mot de passe
-          </button>
-
-          <button
-            type="button"
-            className="secondary"
-            onClick={handleLogout}
-          >
-            Déconnexion
-          </button>
-        </div>
-      </header>
-
-      <nav className="tabs" aria-label="Navigation principale">
-        {[
-          ['dashboard', 'Dashboard'],
-          ['products', 'Produits'],
-          ['orders', 'Ventes & commandes'],
-          ['management', 'Gestion financière'],
-          ['trash', `Corbeille (${trashedProducts.length})`],
-          ...(isAdmin ? [['admin', `Administration (${adminNotifications.pending_count})`]] : []),
-        ].map(([key, label]) => (
-          <button
-            key={key}
-            className={tab === key ? 'tab active' : 'tab'}
-            onClick={() => {
-              setTab(key)
-              setConfirmId(null)
-            }}
-          >
-            {label}
-          </button>
-        ))}
-      </nav>
+        </header>
 
       {error && <p className="error">{error}</p>}
       {message && <p className="msg">{message}</p>}
@@ -2770,6 +2844,7 @@ export default function App() {
           )}
         </section>
       )}
+      </main>
     </div>
   )
 }
