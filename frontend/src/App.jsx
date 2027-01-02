@@ -48,6 +48,7 @@ const navigationIcons = {
   management: 'M12 2v20 M17 5H9.5a3.5 3.5 0 0 0 0 7h5a3.5 3.5 0 0 1 0 7H6',
   trash: 'M3 6h18 M8 6V4h8v2 M19 6l-1 14H6L5 6 M10 11v5 M14 11v5',
   admin: 'M12 22s8-4 8-11V5l-8-3-8 3v6c0 7 8 11 8 11z M9 12l2 2 4-4',
+  employees: 'M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2 M9 11a4 4 0 1 0 0-8 4 4 0 0 0 0 8z M22 21v-2a4 4 0 0 0-3-3.87 M16 3.13a4 4 0 0 1 0 7.75',
   password: 'M12 15v2 M7 10V7a5 5 0 0 1 10 0v3 M5 10h14v11H5z',
   logout: 'M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4 M16 17l5-5-5-5 M21 12H9',
   menu: 'M4 6h16 M4 12h16 M4 18h16',
@@ -98,6 +99,25 @@ export default function App() {
   const [registrationFilter, setRegistrationFilter] = useState('pending')
   const [adminLoading, setAdminLoading] = useState(false)
   const [processingRegistration, setProcessingRegistration] = useState(null)
+
+  // EMPLOYÉS ET VALIDATIONS
+  const [employees, setEmployees] = useState([])
+  const [employeeOverview, setEmployeeOverview] = useState({
+    total: 0,
+    active: 0,
+    inactive: 0,
+    roles: [],
+    recent: [],
+  })
+  const [approvalRequests, setApprovalRequests] = useState([])
+  const [employeeForm, setEmployeeForm] = useState({
+    name: '',
+    email: '',
+    phone: '',
+    job_title: '',
+    employee_role: 'Vendeur',
+    password: '',
+  })
 
   // NAVIGATION ET DONNÉES
   const [tab, setTab] = useState('dashboard')
@@ -185,6 +205,7 @@ export default function App() {
   })
 
   const isAdmin = authUser?.role === 'admin'
+  const isOwner = ['merchant', 'admin'].includes(authUser?.role)
 
   // VÉRIFICATION DE LA SESSION
   useEffect(() => {
@@ -496,6 +517,94 @@ export default function App() {
     }
   }
 
+  const saveEmployee = async (event) => {
+    event.preventDefault()
+    try {
+      const response = await fetch(`${API}/employees`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        credentials: 'include',
+        body: JSON.stringify({
+          ...employeeForm,
+          name: employeeForm.name.trim(),
+          email: employeeForm.email.trim(),
+        }),
+      })
+      const data = await response.json()
+      if (!response.ok) throw new Error(data.error || 'Impossible de créer l’employé.')
+      setEmployeeForm({
+        name: '',
+        email: '',
+        phone: '',
+        job_title: '',
+        employee_role: 'Vendeur',
+        password: '',
+      })
+      setNotice('Employé créé.')
+      await loadEmployees()
+    } catch (err) {
+      setError(err.message)
+    }
+  }
+
+  const updateEmployeeStatus = async (employee, status) => {
+    const action = status === 'approved' ? 'activer' : 'désactiver'
+    if (!window.confirm(`Voulez-vous ${action} le compte de ${employee.name} ?`)) return
+    try {
+      const response = await fetch(`${API}/employees/${employee.id}`, {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        credentials: 'include',
+        body: JSON.stringify({ status }),
+      })
+      const data = await response.json()
+      if (!response.ok) throw new Error(data.error || 'Impossible de modifier le compte.')
+      setNotice(status === 'approved' ? 'Compte activé.' : 'Compte désactivé.')
+      await loadEmployees()
+    } catch (err) {
+      setError(err.message)
+    }
+  }
+
+  const resetEmployeePassword = async (employee) => {
+    const password = window.prompt(`Nouveau mot de passe pour ${employee.name} (12 caractères minimum)`)
+    if (!password) return
+    try {
+      const response = await fetch(`${API}/employees/${employee.id}/reset-password`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        credentials: 'include',
+        body: JSON.stringify({ password }),
+      })
+      const data = await response.json()
+      if (!response.ok) throw new Error(data.error || 'Impossible de réinitialiser l’accès.')
+      setNotice(data.message)
+    } catch (err) {
+      setError(err.message)
+    }
+  }
+
+  const decideApproval = async (request, status) => {
+    const comment = status === 'rejected'
+      ? window.prompt('Motif du refus')
+      : window.prompt('Commentaire facultatif')
+    if (status === 'rejected' && !comment) return
+    try {
+      const response = await fetch(`${API}/approval-requests/${request.id}`, {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        credentials: 'include',
+        body: JSON.stringify({ status, comment }),
+      })
+      const data = await response.json()
+      if (!response.ok) throw new Error(data.error || 'Impossible de traiter la demande.')
+      setNotice(status === 'approved' ? 'Demande approuvée.' : 'Demande refusée.')
+      await loadEmployees()
+    } catch (err) {
+      setError(err.message)
+    }
+  }
+
   const saveSupplier = async (event) => {
     event.preventDefault()
     try {
@@ -792,6 +901,33 @@ export default function App() {
       loadBusiness().catch((err) => setError(err.message))
     }
   }, [authenticated, tab, loadBusiness])
+
+  const loadEmployees = useCallback(async () => {
+    if (!authenticated || !isOwner) return
+    const [overviewRes, employeesRes, approvalsRes] = await Promise.all([
+      fetch(`${API}/employees/overview?t=${Date.now()}`, { credentials: 'include', cache: 'no-store' }),
+      fetch(`${API}/employees?t=${Date.now()}`, { credentials: 'include', cache: 'no-store' }),
+      fetch(`${API}/approval-requests?status=all&t=${Date.now()}`, { credentials: 'include', cache: 'no-store' }),
+    ])
+    const responses = [overviewRes, employeesRes, approvalsRes]
+    if (responses.some((response) => response.status === 401)) {
+      setAuthenticated(false)
+      setAuthUser(null)
+      return
+    }
+    if (responses.some((response) => !response.ok)) {
+      throw new Error('Impossible de charger les données du personnel.')
+    }
+    setEmployeeOverview(await overviewRes.json())
+    setEmployees((await employeesRes.json()).employees || [])
+    setApprovalRequests((await approvalsRes.json()).requests || [])
+  }, [authenticated, isOwner])
+
+  useEffect(() => {
+    if (authenticated && tab === 'employees') {
+      loadEmployees().catch((err) => setError(err.message))
+    }
+  }, [authenticated, tab, loadEmployees])
 
   // RECHERCHE ET FILTRES
   useEffect(() => {
@@ -1549,6 +1685,9 @@ export default function App() {
     ['orders', 'Ventes & commandes', 'orders'],
     ['management', 'Gestion financière', 'management'],
     ['trash', 'Corbeille', 'trash', trashedProducts.length],
+    ...(isOwner
+      ? [['employees', 'Employés & validations', 'employees', approvalRequests.filter((request) => request.status === 'pending').length]]
+      : []),
     ...(isAdmin
       ? [['admin', 'Administration', 'admin', adminNotifications.pending_count]]
       : []),
@@ -2770,6 +2909,151 @@ export default function App() {
               ))}
               {!expenses.length && <p className="empty">Aucune dépense enregistrée.</p>}
             </div>
+          </div>
+        </section>
+      )}
+
+      {/* EMPLOYÉS ET VALIDATIONS */}
+      {tab === 'employees' && isOwner && (
+        <section>
+          <div className="section-heading">
+            <div>
+              <p className="eyebrow">ÉQUIPE DE LA BOUTIQUE</p>
+              <h2>Employés & validations</h2>
+              <p className="sub">Gérez les comptes, les rôles et les opérations sensibles.</p>
+            </div>
+            <button type="button" className="secondary" onClick={loadEmployees}>
+              Actualiser
+            </button>
+          </div>
+
+          <div className="metric-grid">
+            <div className="metric blue"><span>Total employés</span><strong>{employeeOverview.total}</strong></div>
+            <div className="metric green"><span>Comptes actifs</span><strong>{employeeOverview.active}</strong></div>
+            <div className="metric orange"><span>Comptes désactivés</span><strong>{employeeOverview.inactive}</strong></div>
+            <div className="metric purple">
+              <span>Demandes en attente</span>
+              <strong>{approvalRequests.filter((request) => request.status === 'pending').length}</strong>
+            </div>
+          </div>
+
+          <div className="panel">
+            <h3>Ajouter un employé</h3>
+            <form onSubmit={saveEmployee} className="form-grid">
+              <input
+                required
+                placeholder="Nom complet"
+                value={employeeForm.name}
+                onChange={(event) => setEmployeeForm((value) => ({ ...value, name: event.target.value }))}
+              />
+              <input
+                required
+                type="email"
+                placeholder="E-mail"
+                value={employeeForm.email}
+                onChange={(event) => setEmployeeForm((value) => ({ ...value, email: event.target.value }))}
+              />
+              <input
+                placeholder="Téléphone"
+                value={employeeForm.phone}
+                onChange={(event) => setEmployeeForm((value) => ({ ...value, phone: event.target.value }))}
+              />
+              <input
+                placeholder="Fonction"
+                value={employeeForm.job_title}
+                onChange={(event) => setEmployeeForm((value) => ({ ...value, job_title: event.target.value }))}
+              />
+              <select
+                value={employeeForm.employee_role}
+                onChange={(event) => setEmployeeForm((value) => ({ ...value, employee_role: event.target.value }))}
+              >
+                <option>Administrateur boutique</option>
+                <option>Responsable</option>
+                <option>Gestionnaire de stock</option>
+                <option>Vendeur</option>
+                <option>Caissier</option>
+              </select>
+              <input
+                required
+                type="password"
+                minLength={12}
+                placeholder="Mot de passe (12 caractères)"
+                value={employeeForm.password}
+                onChange={(event) => setEmployeeForm((value) => ({ ...value, password: event.target.value }))}
+              />
+              <button type="submit" className="primary">Créer le compte</button>
+            </form>
+          </div>
+
+          <div className="panel">
+            <h3>Liste du personnel</h3>
+            {employees.map((employee) => (
+              <div className="alert-row" key={employee.id}>
+                <div>
+                  <strong>{employee.name}</strong>
+                  <small>
+                    {employee.employee_role || 'Vendeur'} · {employee.job_title || 'Employé'} · {employee.email}
+                    {employee.phone ? ` · ${employee.phone}` : ''}
+                  </small>
+                </div>
+                <b>{employee.status === 'approved' ? 'Actif' : 'Désactivé'}</b>
+                <button type="button" className="secondary" onClick={() => resetEmployeePassword(employee)}>
+                  Réinitialiser
+                </button>
+                <button
+                  type="button"
+                  className={employee.status === 'approved' ? 'del' : 'secondary'}
+                  onClick={() => updateEmployeeStatus(
+                    employee,
+                    employee.status === 'approved' ? 'rejected' : 'approved'
+                  )}
+                >
+                  {employee.status === 'approved' ? 'Désactiver' : 'Activer'}
+                </button>
+              </div>
+            ))}
+            {!employees.length && <p className="empty">Aucun employé enregistré.</p>}
+          </div>
+
+          <div className="panel">
+            <h3>Demandes de validation</h3>
+            {approvalRequests.map((request) => (
+              <div className="alert-row" key={request.id}>
+                <div>
+                  <strong>{request.operation_type}</strong>
+                  <small>
+                    Demandée par {request.requester_name} · {formatDate(request.created_at)}
+                    {request.amount ? ` · ${money(request.amount)}` : ''}
+                  </small>
+                  <small>Motif : {request.reason}</small>
+                </div>
+                <b>{request.status}</b>
+                {request.status === 'pending' && (
+                  <>
+                    <button type="button" className="secondary" onClick={() => decideApproval(request, 'approved')}>
+                      Approuver
+                    </button>
+                    <button type="button" className="del" onClick={() => decideApproval(request, 'rejected')}>
+                      Refuser
+                    </button>
+                  </>
+                )}
+              </div>
+            ))}
+            {!approvalRequests.length && <p className="empty">Aucune demande de validation.</p>}
+          </div>
+
+          <div className="panel">
+            <h3>Activités récentes</h3>
+            {(employeeOverview.recent || []).map((activity) => (
+              <div className="alert-row" key={activity.id}>
+                <div>
+                  <strong>{activity.action}</strong>
+                  <small>{activity.module} · {activity.employee_name || 'Employé'} · {formatDate(activity.created_at)}</small>
+                </div>
+              </div>
+            ))}
+            {!employeeOverview.recent?.length && <p className="empty">Aucune activité récente.</p>}
           </div>
         </section>
       )}

@@ -127,6 +127,61 @@ async function initDb() {
   `);
 
   await pool.query(`
+    CREATE TABLE IF NOT EXISTS employee_roles (
+      id INT AUTO_INCREMENT PRIMARY KEY,
+      merchant_id INT NOT NULL,
+      name VARCHAR(120) NOT NULL,
+      permissions JSON NULL,
+      active BOOLEAN NOT NULL DEFAULT TRUE,
+      created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+      UNIQUE KEY uq_employee_roles_merchant_name (merchant_id, name),
+      INDEX idx_employee_roles_merchant (merchant_id)
+    ) ENGINE=InnoDB;
+  `);
+
+  await pool.query(`
+    CREATE TABLE IF NOT EXISTS activity_logs (
+      id INT AUTO_INCREMENT PRIMARY KEY,
+      merchant_id INT NOT NULL,
+      employee_id INT NULL,
+      action VARCHAR(120) NOT NULL,
+      module VARCHAR(80) NOT NULL,
+      element_type VARCHAR(80) NULL,
+      element_id VARCHAR(80) NULL,
+      old_value TEXT NULL,
+      new_value TEXT NULL,
+      reason VARCHAR(255) NULL,
+      created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+      INDEX idx_activity_merchant_date (merchant_id, created_at),
+      INDEX idx_activity_employee (merchant_id, employee_id)
+    ) ENGINE=InnoDB;
+  `);
+
+  await pool.query(`
+    CREATE TABLE IF NOT EXISTS approval_requests (
+      id INT AUTO_INCREMENT PRIMARY KEY,
+      merchant_id INT NOT NULL,
+      requester_id INT NOT NULL,
+      approver_id INT NULL,
+      operation_type VARCHAR(120) NOT NULL,
+      element_type VARCHAR(80) NULL,
+      element_id VARCHAR(80) NULL,
+      current_value TEXT NULL,
+      requested_value TEXT NULL,
+      amount DECIMAL(12,2) NULL,
+      reason VARCHAR(255) NOT NULL,
+      status ENUM('pending','approved','rejected','expired','cancelled') NOT NULL DEFAULT 'pending',
+      approver_comment VARCHAR(255) NULL,
+      decided_at DATETIME NULL,
+      expires_at DATETIME NULL,
+      executed_at DATETIME NULL,
+      created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+      INDEX idx_approval_merchant_status (merchant_id, status),
+      INDEX idx_approval_requester (requester_id)
+    ) ENGINE=InnoDB;
+  `);
+
+  await pool.query(`
     CREATE TABLE IF NOT EXISTS suppliers (
       id INT AUTO_INCREMENT PRIMARY KEY,
       merchant_id INT NOT NULL,
@@ -357,6 +412,11 @@ async function initDb() {
   );
   await addColumn('users', 'password_reset_token_hash', 'CHAR(64) NULL');
   await addColumn('users', 'password_reset_expires_at', 'TIMESTAMP NULL DEFAULT NULL');
+  await addColumn('users', 'phone', 'VARCHAR(80) NULL');
+  await addColumn('users', 'job_title', 'VARCHAR(120) NULL');
+  await addColumn('users', 'employee_role', 'VARCHAR(120) NULL');
+  await addColumn('users', 'permissions', 'JSON NULL');
+  await addColumn('users', 'can_approve', 'BOOLEAN NOT NULL DEFAULT FALSE');
   await pool.query(
     `UPDATE users
      SET email_verified_at = COALESCE(email_verified_at, created_at)

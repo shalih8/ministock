@@ -830,9 +830,403 @@ function requireAdmin(req, res, next) {
   next();
 }
 
+function requireOwner(req, res, next) {
+  if (!['merchant', 'admin'].includes(req.user?.role)) {
+    return res.status(403).json({
+      error: 'Accès réservé au propriétaire de la boutique'
+    });
+  }
+  next();
+}
+
+async function logEmployeeActivity({
+  merchantId,
+  employeeId,
+  action,
+  module,
+  elementType = null,
+  elementId = null,
+  oldValue = null,
+  newValue = null,
+  reason = null,
+}) {
+  await pool.query(
+    `INSERT INTO activity_logs
+       (merchant_id, employee_id, action, module, element_type, element_id,
+        old_value, new_value, reason)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    [
+      merchantId,
+      employeeId,
+      action,
+      module,
+      elementType,
+      elementId,
+      oldValue,
+      newValue,
+      reason,
+    ]
+  );
+}
+
 // Les routes métier et administrateur
 // sont protégées à partir de ce point.
 app.use('/api', requireAuth);
+
+// ==========================================
+// GESTION DES EMPLOYÉS
+// ==========================================
+
+app.get('/api/employees/overview', requireOwner, async (req, res) => {
+  try {
+    const [totals] = await pool.query(
+      `SELECT
+         COUNT(*) AS total,
+         SUM(status = 'approved') AS active,
+         SUM(status IN ('pending','rejected')) AS inactive
+       FROM users
+       WHERE merchant_id = ?`,
+      [req.user.merchant_id]
+    );
+    const roles = await rows(
+      `SELECT COALESCE(employee_role, 'Vendeur') AS role,
+              COUNT(*) AS count
+       FROM users
+       WHERE merchant_id = ?
+       GROUP BY COALESCE(employee_role, 'Vendeur')
+       ORDER BY count DESC`,
+      [req.user.merchant_id]
+    );
+    const recent = await rows(
+      `SELECT al.*, u.name AS employee_name
+       FROM activity_logs al
+       LEFT JOIN users u ON u.id = al.employee_id
+       WHERE al.merchant_id = ?
+       ORDER BY al.created_at DESC
+       LIMIT 8`,
+      [req.user.merchant_id]
+    );
+    res.json({
+      total: Number(totals.total || 0),
+      active: Number(totals.active || 0),
+      inactive: Number(totals.inactive || 0),
+      roles,
+      recent,
+    });
+  } catch (error) {
+    logUnexpectedError('Erreur tableau de bord employés', error);
+    res.status(500).json({ error: 'Impossible de charger le personnel.' });
+  }
+});
+
+app.get('/api/employees', requireOwner, async (req, res) => {
+  try {
+    const employees = await rows(
+      `SELECT id, name, email, phone, job_title, employee_role,
+              permissions, can_approve, status, created_at
+       FROM users
+       WHERE merchant_id = ?
+       ORDER BY created_at DESC`,
+      [req.user.merchant_id]
+    );
+    res.json({ employees });
+  } catch (error) {
+    logUnexpectedError('Erreur liste employés', error);
+    res.status(500).json({ error: 'Impossible de charger les employés.' });
+  }
+});
+
+app.post('/api/employees', requireOwner, async (req, res) => {
+  const name = String(req.body.name || '').trim();
+  const email = String(req.body.email || '').trim().toLowerCase();
+  const phone = String(req.body.phone || '').trim();
+  const jobTitle = String(req.body.job_title || '').trim();
+  const employeeRole = String(req.body.employee_role || 'Vendeur').trim();
+  const password = String(req.body.password || '');
+  const permissions = req.body.permissions || {};
+  const canApprove = Boolean(req.body.can_approve);
+
+  if (!name || !email || password.length < 12) {
+    return res.status(400).json({
+      error: 'Nom, e-mail et mot de passe de 12 caractères minimum obligatoires.',
+    });
+  }
+
+  try {
+    const passwordHash = await bcrypt.hash(password, 12);
+    const [result] = await pool.query(
+      `INSERT INTO users
+         (merchant_id, name, email, phone, job_title, employee_role,
+          permissions, can_approve, password_hash, role, status, email_verified_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'merchant', 'approved', NOW())`,
+      [
+        req.user.merchant_id,
+        name,
+        email,
+        phone || null,
+        jobTitle || null,
+        employeeRole,
+        JSON.stringify(permissions),
+        canApprove,
+        passwordHash,
+      ]
+    );
+    await logEmployeeActivity({
+      merchantId: req.user.merchant_id,
+      employeeId: req.user.id,
+      action: 'Employé créé',
+      module: 'Employés',
+      elementType: 'employee',
+      elementId: String(result.insertId),
+      newValue: name,
+    });
+    res.status(201).json({ success: true, id: result.insertId });
+  } catch (error) {
+    if (/duplicate.*email|duplicate entry/i.test(String(error.message))) {
+      return res.status(409).json({ error: 'Cet e-mail est déjà utilisé.' });
+    }
+    logUnexpectedError('Erreur création employé', error);
+    res.status(500).json({ error: 'Impossible de créer l’employé.' });
+  }
+});
+
+app.patch('/api/employees/:id', requireOwner, async (req, res) => {
+  const id = Number(req.params.id);
+  if (!Number.isInteger(id) || id <= 0) {
+    return res.status(400).json({ error: 'Identifiant invalide.' });
+  }
+  if (id === req.user.id) {
+    return res.status(403).json({ error: 'Vous ne pouvez pas modifier vos propres autorisations.' });
+  }
+
+  try {
+    const employee = await one(
+      'SELECT * FROM users WHERE id = ? AND merchant_id = ? LIMIT 1',
+      [id, req.user.merchant_id]
+    );
+    if (!employee) return res.status(404).json({ error: 'Employé introuvable.' });
+
+    const fields = [];
+    const params = [];
+    for (const [column, value] of [
+      ['name', req.body.name],
+      ['phone', req.body.phone],
+      ['job_title', req.body.job_title],
+      ['employee_role', req.body.employee_role],
+    ]) {
+      if (value !== undefined) {
+        fields.push(`${column} = ?`);
+        params.push(value);
+      }
+    }
+    if (req.body.permissions !== undefined) {
+      fields.push('permissions = ?');
+      params.push(JSON.stringify(req.body.permissions));
+    }
+    if (req.body.can_approve !== undefined) {
+      fields.push('can_approve = ?');
+      params.push(Boolean(req.body.can_approve));
+    }
+    if (req.body.status !== undefined) {
+      if (!['approved', 'pending', 'rejected'].includes(req.body.status)) {
+        return res.status(400).json({ error: 'Statut invalide.' });
+      }
+      fields.push('status = ?');
+      params.push(req.body.status);
+    }
+    if (!fields.length) return res.status(400).json({ error: 'Aucune modification.' });
+
+    params.push(id, req.user.merchant_id);
+    await pool.query(
+      `UPDATE users SET ${fields.join(', ')}
+       WHERE id = ? AND merchant_id = ?`,
+      params
+    );
+    await logEmployeeActivity({
+      merchantId: req.user.merchant_id,
+      employeeId: req.user.id,
+      action: 'Employé modifié',
+      module: 'Employés',
+      elementType: 'employee',
+      elementId: String(id),
+      oldValue: employee.name,
+      newValue: req.body.name || employee.name,
+    });
+    res.json({ success: true });
+  } catch (error) {
+    logUnexpectedError('Erreur modification employé', error);
+    res.status(500).json({ error: 'Impossible de modifier l’employé.' });
+  }
+});
+
+app.post('/api/employees/:id/reset-password', requireOwner, async (req, res) => {
+  const id = Number(req.params.id);
+  const password = String(req.body.password || '');
+  if (!Number.isInteger(id) || id <= 0) {
+    return res.status(400).json({ error: 'Identifiant invalide.' });
+  }
+  if (password.length < 12) {
+    return res.status(400).json({ error: 'Le nouveau mot de passe doit contenir au moins 12 caractères.' });
+  }
+  try {
+    const passwordHash = await bcrypt.hash(password, 12);
+    const [result] = await pool.query(
+      `UPDATE users SET password_hash = ?, password_reset_token_hash = NULL,
+                        password_reset_expires_at = NULL
+       WHERE id = ? AND merchant_id = ?`,
+      [passwordHash, id, req.user.merchant_id]
+    );
+    if (!result.affectedRows) return res.status(404).json({ error: 'Employé introuvable.' });
+    await logEmployeeActivity({
+      merchantId: req.user.merchant_id,
+      employeeId: req.user.id,
+      action: 'Accès réinitialisé',
+      module: 'Employés',
+      elementType: 'employee',
+      elementId: String(id),
+    });
+    res.json({ success: true, message: 'Accès réinitialisé.' });
+  } catch (error) {
+    logUnexpectedError('Erreur réinitialisation employé', error);
+    res.status(500).json({ error: 'Impossible de réinitialiser l’accès.' });
+  }
+});
+
+app.get('/api/activity-logs', requireOwner, async (req, res) => {
+  try {
+    const moduleName = String(req.query.module || '').trim();
+    const employeeId = Number(req.query.employee_id || 0);
+    let sql = `SELECT al.*, u.name AS employee_name
+               FROM activity_logs al
+               LEFT JOIN users u ON u.id = al.employee_id
+               WHERE al.merchant_id = ?`;
+    const params = [req.user.merchant_id];
+    if (moduleName) {
+      sql += ' AND al.module = ?';
+      params.push(moduleName);
+    }
+    if (employeeId > 0) {
+      sql += ' AND al.employee_id = ?';
+      params.push(employeeId);
+    }
+    sql += ' ORDER BY al.created_at DESC LIMIT 500';
+    res.json({ activities: await rows(sql, params) });
+  } catch (error) {
+    logUnexpectedError('Erreur journal activités', error);
+    res.status(500).json({ error: 'Impossible de charger le journal.' });
+  }
+});
+
+app.get('/api/approval-requests', requireOwner, async (req, res) => {
+  try {
+    const status = String(req.query.status || 'all');
+    let sql = `SELECT ar.*,
+                      requester.name AS requester_name,
+                      approver.name AS approver_name
+               FROM approval_requests ar
+               JOIN users requester ON requester.id = ar.requester_id
+               LEFT JOIN users approver ON approver.id = ar.approver_id
+               WHERE ar.merchant_id = ?`;
+    const params = [req.user.merchant_id];
+    if (['pending','approved','rejected','expired','cancelled'].includes(status)) {
+      sql += ' AND ar.status = ?';
+      params.push(status);
+    }
+    sql += ' ORDER BY ar.created_at DESC';
+    res.json({ requests: await rows(sql, params) });
+  } catch (error) {
+    logUnexpectedError('Erreur demandes validation', error);
+    res.status(500).json({ error: 'Impossible de charger les demandes.' });
+  }
+});
+
+app.post('/api/approval-requests', requireAuth, async (req, res) => {
+  const operationType = String(req.body.operation_type || '').trim();
+  const reason = String(req.body.reason || '').trim();
+  if (!operationType || !reason) {
+    return res.status(400).json({ error: 'Type d’opération et motif obligatoires.' });
+  }
+  try {
+    const expiresAt = req.body.expires_at
+      ? new Date(req.body.expires_at)
+      : new Date(Date.now() + 7 * 24 * 60 * 60 * 1000);
+    const [result] = await pool.query(
+      `INSERT INTO approval_requests
+         (merchant_id, requester_id, operation_type, element_type, element_id,
+          current_value, requested_value, amount, reason, expires_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      [
+        req.user.merchant_id,
+        req.user.id,
+        operationType,
+        req.body.element_type || null,
+        req.body.element_id ? String(req.body.element_id) : null,
+        req.body.current_value ? String(req.body.current_value) : null,
+        req.body.requested_value ? String(req.body.requested_value) : null,
+        Number(req.body.amount || 0) || null,
+        reason,
+        expiresAt,
+      ]
+    );
+    await logEmployeeActivity({
+      merchantId: req.user.merchant_id,
+      employeeId: req.user.id,
+      action: 'Demande de validation créée',
+      module: 'Validations',
+      elementType: 'approval_request',
+      elementId: String(result.insertId),
+      reason,
+    });
+    res.status(201).json({ success: true, id: result.insertId });
+  } catch (error) {
+    logUnexpectedError('Erreur création demande validation', error);
+    res.status(500).json({ error: 'Impossible de créer la demande.' });
+  }
+});
+
+app.patch('/api/approval-requests/:id', requireOwner, async (req, res) => {
+  const id = Number(req.params.id);
+  const decision = String(req.body.status || '').trim();
+  if (!Number.isInteger(id) || id <= 0) {
+    return res.status(400).json({ error: 'Identifiant invalide.' });
+  }
+  if (!['approved','rejected','cancelled'].includes(decision)) {
+    return res.status(400).json({ error: 'Décision invalide.' });
+  }
+  try {
+    const request = await one(
+      'SELECT * FROM approval_requests WHERE id = ? AND merchant_id = ? LIMIT 1',
+      [id, req.user.merchant_id]
+    );
+    if (!request) return res.status(404).json({ error: 'Demande introuvable.' });
+    if (request.status !== 'pending') {
+      return res.status(409).json({ error: 'Cette demande a déjà été traitée.' });
+    }
+    if (Number(request.requester_id) === req.user.id) {
+      return res.status(403).json({ error: 'Vous ne pouvez pas approuver votre propre demande.' });
+    }
+    await pool.query(
+      `UPDATE approval_requests
+       SET status = ?, approver_id = ?, approver_comment = ?, decided_at = NOW(),
+           executed_at = CASE WHEN ? = 'approved' THEN NOW() ELSE NULL END
+       WHERE id = ? AND merchant_id = ? AND status = 'pending'`,
+      [decision, req.user.id, req.body.comment || null, decision, id, req.user.merchant_id]
+    );
+    await logEmployeeActivity({
+      merchantId: req.user.merchant_id,
+      employeeId: req.user.id,
+      action: decision === 'approved' ? 'Demande approuvée' : 'Demande refusée',
+      module: 'Validations',
+      elementType: 'approval_request',
+      elementId: String(id),
+      reason: req.body.comment || null,
+    });
+    res.json({ success: true });
+  } catch (error) {
+    logUnexpectedError('Erreur décision demande validation', error);
+    res.status(500).json({ error: 'Impossible de traiter la demande.' });
+  }
+});
 
 // ==========================================
 // COMPTE : CHANGEMENT DU MOT DE PASSE
