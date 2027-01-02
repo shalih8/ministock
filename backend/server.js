@@ -30,7 +30,7 @@ app.use(cors({
   credentials: true
 }));
 
-app.use(express.json({ limit: '1mb' }));
+app.use(express.json({ limit: '5mb' }));
 
 app.use((req, res, next) => {
   res.set('Cache-Control', 'no-store');
@@ -1657,7 +1657,8 @@ app.post('/api/products', async (req, res) => {
     purchase_price = 0,
     price = 0,
     quantity = 0,
-    min_stock = 5
+    min_stock = 5,
+    image_url = null
   } = req.body;
 
   if (!name || !String(name).trim()) {
@@ -1699,12 +1700,19 @@ app.post('/api/products', async (req, res) => {
     });
   }
 
+  const cleanImageUrl = typeof image_url === 'string'
+    ? image_url.trim().slice(0, 500000)
+    : null;
+  if (cleanImageUrl && !/^data:image\/(?:png|jpeg|webp);base64,/i.test(cleanImageUrl)) {
+    return res.status(400).json({ error: 'Format d’image invalide.' });
+  }
+
   try {
     const [result] = await pool.query(
       `INSERT INTO products
         (merchant_id, name, sku, category, purchase_price,
-         price, quantity, min_stock)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+         price, quantity, min_stock, image_url)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       [
         req.user.merchant_id,
         String(name).trim(),
@@ -1713,7 +1721,8 @@ app.post('/api/products', async (req, res) => {
         Number(purchase_price),
         Number(price),
         Number(quantity),
-        Number(min_stock)
+        Number(min_stock),
+        cleanImageUrl
       ]
     );
 
@@ -1760,7 +1769,8 @@ app.put('/api/products/:id', async (req, res) => {
       category = product.category,
       purchase_price = product.purchase_price,
       price = product.price,
-      min_stock = product.min_stock
+      min_stock = product.min_stock,
+      image_url = product.image_url
     } = req.body;
 
     const cleanName = String(name).trim();
@@ -1796,10 +1806,17 @@ app.put('/api/products/:id', async (req, res) => {
       });
     }
 
+    const cleanImageUrl = typeof image_url === 'string'
+      ? image_url.trim().slice(0, 500000)
+      : null;
+    if (cleanImageUrl && !/^data:image\/(?:png|jpeg|webp);base64,/i.test(cleanImageUrl)) {
+      return res.status(400).json({ error: 'Format d’image invalide.' });
+    }
+
     await pool.query(
       `UPDATE products
        SET name = ?, sku = ?, category = ?,
-           purchase_price = ?, price = ?, min_stock = ?
+           purchase_price = ?, price = ?, min_stock = ?, image_url = ?
        WHERE id = ?
          AND merchant_id = ?
          AND deleted_at IS NULL`,
@@ -1810,6 +1827,7 @@ app.put('/api/products/:id', async (req, res) => {
         Number(purchase_price),
         Number(price),
         Number(min_stock),
+        cleanImageUrl,
         product.id,
         merchantId
       ]

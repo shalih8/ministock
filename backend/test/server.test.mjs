@@ -181,6 +181,20 @@ describe('API publique', () => {
     expect(mockPool.getConnection).not.toHaveBeenCalled();
   });
 
+  it('refuse une image produit dont le format n’est pas pris en charge', async () => {
+    const response = await request(app)
+      .post('/api/products')
+      .set('Cookie', authenticatedCookie)
+      .send({
+        name: 'Produit avec image',
+        price: 100,
+        image_url: 'https://example.test/product.jpg',
+      });
+
+    expect(response.status).toBe(400);
+    expect(response.body.error).toBe('Format d’image invalide.');
+  });
+
   it('refuse une dépense dont le montant ou la date est invalide', async () => {
     const response = await request(app)
       .post('/api/expenses')

@@ -35,6 +35,7 @@ const emptyForm = {
   price: '',
   quantity: '',
   min_stock: '5',
+  image_url: '',
 }
 
 const money = (value) =>
@@ -148,6 +149,7 @@ export default function App() {
   const [expensePeriod, setExpensePeriod] = useState({ from: '', to: '' })
   const [expenseCategoryFilter, setExpenseCategoryFilter] = useState('')
   const [editingExpenseId, setEditingExpenseId] = useState(null)
+  const [managementSection, setManagementSection] = useState('overview')
   const [supplierForm, setSupplierForm] = useState({
     name: '',
     phone: '',
@@ -990,7 +992,41 @@ export default function App() {
       purchase_price: product.purchase_price,
       price: product.price,
       min_stock: product.min_stock,
+      image_url: product.image_url || '',
     })
+  }
+
+  const handleProductImage = (event) => {
+    const file = event.target.files?.[0]
+    if (!file) return
+    if (!/^image\/(png|jpeg|webp)$/i.test(file.type)) {
+      setMessage('Choisis une image PNG, JPEG ou WebP.')
+      return
+    }
+    if (file.size > 4 * 1024 * 1024) {
+      setMessage('L’image ne doit pas dépasser 4 Mo.')
+      return
+    }
+
+    const reader = new FileReader()
+    reader.onload = () => {
+      const image = new Image()
+      image.onload = () => {
+        const maxSize = 700
+        const scale = Math.min(1, maxSize / Math.max(image.width, image.height))
+        const canvas = document.createElement('canvas')
+        canvas.width = Math.round(image.width * scale)
+        canvas.height = Math.round(image.height * scale)
+        const context = canvas.getContext('2d')
+        context.drawImage(image, 0, 0, canvas.width, canvas.height)
+        setForm((current) => ({
+          ...current,
+          image_url: canvas.toDataURL('image/jpeg', 0.82),
+        }))
+      }
+      image.src = String(reader.result)
+    }
+    reader.readAsDataURL(file)
   }
 
   // MOUVEMENTS DE STOCK
@@ -1548,7 +1584,7 @@ export default function App() {
           ['dashboard', 'Dashboard'],
           ['products', 'Produits'],
           ['orders', 'Ventes & commandes'],
-          ['management', 'Fournisseurs & comptabilité'],
+          ['management', 'Gestion financière'],
           ['trash', `Corbeille (${trashedProducts.length})`],
           ...(isAdmin ? [['admin', `Administration (${adminNotifications.pending_count})`]] : []),
         ].map(([key, label]) => (
@@ -1911,6 +1947,30 @@ export default function App() {
               value={form.min_stock}
               onChange={(e) => setForm({ ...form, min_stock: e.target.value })}
             />
+            <div className="product-image-field">
+              {form.image_url ? (
+                <img src={form.image_url} alt="Aperçu du produit" />
+              ) : (
+                <div className="product-image-placeholder">Image du produit</div>
+              )}
+              <label className="secondary product-image-upload">
+                Choisir une image
+                <input
+                  type="file"
+                  accept="image/png,image/jpeg,image/webp"
+                  onChange={handleProductImage}
+                />
+              </label>
+              {form.image_url && (
+                <button
+                  type="button"
+                  className="del"
+                  onClick={() => setForm({ ...form, image_url: '' })}
+                >
+                  Retirer
+                </button>
+              )}
+            </div>
 
             <button className="primary" type="submit">
               {editingId ? 'Enregistrer' : 'Ajouter le produit'}
@@ -1968,8 +2028,17 @@ export default function App() {
                 {products.map((p) => (
                   <tr key={p.id} className={p.quantity <= p.min_stock ? 'low' : ''}>
                     <td>
-                      <strong>{p.name}</strong>
-                      <small className="table-sub">{p.sku || 'Sans référence'}</small>
+                      <div className="product-cell">
+                        {p.image_url ? (
+                          <img className="product-thumbnail" src={p.image_url} alt="" />
+                        ) : (
+                          <div className="product-thumbnail product-thumbnail-empty">—</div>
+                        )}
+                        <div>
+                          <strong>{p.name}</strong>
+                          <small className="table-sub">{p.sku || 'Sans référence'}</small>
+                        </div>
+                      </div>
                     </td>
                     <td>
                       <span className="category-pill">{p.category || 'Général'}</span>
@@ -2214,7 +2283,30 @@ export default function App() {
             </button>
           </div>
 
-          <div className="metric-grid financial-grid">
+          <div className="management-nav" aria-label="Sections de gestion financière">
+            {[
+              ['overview', 'Vue financière'],
+              ['cash', 'Trésorerie'],
+              ['suppliers', 'Fournisseurs & dettes'],
+              ['expenses', 'Dépenses'],
+              ['reports', 'Rapports'],
+            ].map(([key, label]) => (
+              <button
+                type="button"
+                key={key}
+                className={managementSection === key ? 'management-nav-item active' : 'management-nav-item'}
+                onClick={() => {
+                  setManagementSection(key)
+                  const target = document.getElementById(`financial-${key}`)
+                  if (target) target.scrollIntoView({ behavior: 'smooth', block: 'start' })
+                }}
+              >
+                {label}
+              </button>
+            ))}
+          </div>
+
+          <div id="financial-overview" className="metric-grid financial-grid">
             <div className="metric blue">
               <span>Trésorerie totale</span>
               <strong>{money(financialSummary.cash_balance)}</strong>
@@ -2257,7 +2349,7 @@ export default function App() {
             Les anciens articles sont estimés avec le prix d’achat actuel disponible lors de la mise à jour.
           </p>
 
-          <div className="management-actions">
+          <div id="financial-reports" className="management-actions">
             <button
               type="button"
               className="secondary"
@@ -2319,7 +2411,7 @@ export default function App() {
             </div>
           </div>
 
-          <div className="dashboard-columns management-columns">
+          <div id="financial-cash" className="dashboard-columns management-columns">
             <div className="panel">
               <h3>Comptes de trésorerie</h3>
               {cashAccounts.map((account) => (
@@ -2344,7 +2436,7 @@ export default function App() {
               ))}
             </div>
             <div className="panel">
-              <h3>Fournisseurs</h3>
+              <h3 id="financial-suppliers">Fournisseurs</h3>
               <form className="stacked-form" onSubmit={saveSupplier}>
                 <input
                   placeholder="Nom du fournisseur"
@@ -2487,7 +2579,7 @@ export default function App() {
 
           <div className="dashboard-columns management-columns">
             <div className="panel">
-              <h3>{editingExpenseId ? 'Modifier la dépense' : 'Dépenses de fonctionnement'}</h3>
+              <h3 id="financial-expenses">{editingExpenseId ? 'Modifier la dépense' : 'Dépenses de fonctionnement'}</h3>
               <p className="sub">Les achats destinés à la revente s’enregistrent séparément dans Approvisionnements.</p>
               <form className="stacked-form" onSubmit={saveExpense}>
                 <input

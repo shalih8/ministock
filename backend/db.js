@@ -302,6 +302,7 @@ async function initDb() {
 
   await addColumn('products', 'merchant_id', 'INT NULL');
   await addColumn('products', 'deleted_at', 'TIMESTAMP NULL DEFAULT NULL');
+  await addColumn('products', 'image_url', 'TEXT NULL');
   await addColumn('order_payments', 'cash_account_id', 'INT NULL');
   await addColumn('order_payments', 'reversed_at', 'DATETIME NULL');
   await addColumn('orders', 'due_at', 'DATE NULL');
